@@ -1,0 +1,10 @@
+/target/
+/dist/
+/.codex/
+/.local/
+/.env
+/.env.*
+/settings.json
+/session.json
+/notes/
+.DS_Store
