@@ -10,13 +10,28 @@ use crate::{
     view::button,
 };
 
+#[path = "font_editor.rs"]
+mod font_editor;
+#[path = "theme_editor.rs"]
+mod theme_editor;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    General,
+    Colors,
+    Fonts,
+    Keyboard,
+}
+
 pub struct Preferences {
     reader: WeakEntity<Reader>,
     connection: gpui::Entity<crate::chatgpt::Connection>,
     settings: Settings,
     focus: FocusHandle,
     picking: bool,
-    keyboard: bool,
+    page: Page,
+    editor: theme_editor::Editor,
+    fonts: font_editor::FontPicker,
     recording: Option<&'static str>,
     _capture: gpui::Subscription,
     error: Option<SharedString>,
@@ -35,7 +50,7 @@ impl Reader {
         let settings = self.settings.clone();
         let reader = cx.weak_entity();
         let connection = self.connection.clone();
-        let bounds = Bounds::centered(None, size(px(570.), px(550.)), cx);
+        let bounds = Bounds::centered(None, size(px(620.), px(570.)), cx);
         match cx.open_window(
             WindowOptions {
                 titlebar: Some(TitlebarOptions {
@@ -43,7 +58,7 @@ impl Reader {
                     ..Default::default()
                 }),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(430.), px(425.))),
+                window_min_size: Some(size(px(510.), px(440.))),
                 ..Default::default()
             },
             |window, cx| {
@@ -56,13 +71,26 @@ impl Reader {
                             return;
                         };
                         let prefs = entity.read(cx);
-                        if prefs.recording.is_some() && prefs.focus.is_focused(window) {
+                        if !prefs.focus.is_focused(window) {
+                            return;
+                        }
+                        if prefs.page == Page::Colors && prefs.editor.captures(&event.keystroke) {
+                            cx.stop_propagation();
+                            entity.update(cx, |prefs, cx| prefs.edit_hex(&event.keystroke, cx));
+                        } else if prefs.page == Page::Fonts
+                            && prefs.fonts.captures(&event.keystroke)
+                        {
+                            cx.stop_propagation();
+                            entity.update(cx, |prefs, cx| prefs.filter_fonts(&event.keystroke, cx));
+                        } else if prefs.recording.is_some() {
                             cx.stop_propagation();
                             entity.update(cx, |prefs, cx| prefs.record(&event.keystroke, cx));
                         }
                     });
                     Preferences {
-                        keyboard: false,
+                        page: Page::General,
+                        editor: Default::default(),
+                        fonts: Default::default(),
                         recording: None,
                         _capture: capture,
                         reader,
@@ -102,13 +130,15 @@ impl Preferences {
             if settings.shortcuts != reader.settings.shortcuts {
                 crate::shortcuts::install(cx, &settings.shortcuts);
             }
-            if reader.settings.theme != settings.theme {
-                let colors = settings.theme.colors();
+            if reader.settings.colors() != settings.colors()
+                || reader.settings.interface_font != settings.interface_font
+            {
+                let colors = settings.colors();
                 reader.connection.update(cx, |session, cx| {
                     session.colors = colors;
                     cx.notify();
                 });
-                for chat in reader.chats.values() {
+                for chat in reader.chats.values().chain(reader.picker.iter()) {
                     chat.update(cx, |editor, cx| {
                         editor.colors = colors;
                         cx.notify();
@@ -185,7 +215,14 @@ impl Preferences {
 
 impl Render for Preferences {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = self.settings.theme.colors();
+        // The navigation and color editor must stay legible even with a
+        // custom palette that sets text and background to the same value.
+        let preset = self.settings.theme.colors();
+        let colors = if matches!(self.page, Page::Colors | Page::Fonts) {
+            preset
+        } else {
+            self.settings.colors()
+        };
         let root = div()
             .id("preferences")
             .key_context("BookSettings")
@@ -195,8 +232,8 @@ impl Render for Preferences {
             .overflow_hidden()
             .bg(rgb(colors.paper))
             .text_color(rgb(colors.ink))
-            .font_family(".AppleSystemUIFont")
-            .text_size(px(13.))
+            .font_family(self.settings.interface_font.clone())
+            .text_size(colors.ui_px(13.))
             .flex()
             .flex_col()
             .child(
@@ -207,35 +244,71 @@ impl Render for Preferences {
                     .p_3()
                     .gap_1()
                     .border_b_1()
-                    .border_color(rgb(colors.border))
-                    .child(button(
-                        colors,
-                        "general",
-                        "General",
-                        true,
-                        !self.keyboard,
-                        cx.listener(|p, _, _, cx| {
-                            p.keyboard = false;
-                            p.recording = None;
-                            p.error = None;
-                            cx.notify();
+                    .font_family(crate::settings::UI_FONT)
+                    .bg(rgb(preset.paper))
+                    .text_color(rgb(preset.ink))
+                    .border_color(rgb(preset.border))
+                    .children(
+                        [
+                            ("general", "General", Page::General),
+                            ("colors", "Colors", Page::Colors),
+                            ("fonts", "Fonts", Page::Fonts),
+                            ("keyboard", "Keyboard", Page::Keyboard),
+                        ]
+                        .map(|(id, label, page)| {
+                            button(
+                                preset,
+                                id,
+                                label,
+                                true,
+                                self.page == page,
+                                cx.listener(move |p, _, _, cx| {
+                                    if p.page == page {
+                                        return;
+                                    }
+                                    p.page = page;
+                                    if page == Page::Fonts {
+                                        p.fonts.open();
+                                    }
+                                    p.recording = None;
+                                    p.error = None;
+                                    p.editor.load(&p.settings);
+                                    cx.notify();
+                                }),
+                            )
                         }),
-                    ))
-                    .child(button(
-                        colors,
-                        "keyboard",
-                        "Keyboard",
-                        true,
-                        self.keyboard,
-                        cx.listener(|p, _, _, cx| {
-                            p.keyboard = true;
-                            cx.notify();
-                        }),
-                    ))
+                    )
                     .child(div().flex_1())
-                    .when(self.keyboard, |el| {
+                    .when(matches!(self.page, Page::Colors | Page::Fonts), |el| {
                         el.child(button(
-                            colors,
+                            preset,
+                            "show-config",
+                            "Show settings.json",
+                            true,
+                            false,
+                            cx.listener(|p, _, _, cx| {
+                                let Some(reader) = p.reader.upgrade() else {
+                                    return;
+                                };
+                                let storage = reader.read(cx).storage.clone();
+                                let path = storage.settings_path();
+                                if !path.exists()
+                                    && let Err(error) =
+                                        storage.save_settings(&reader.read(cx).settings)
+                                {
+                                    p.error = Some(
+                                        format!("Could not create settings.json. {error}").into(),
+                                    );
+                                    cx.notify();
+                                    return;
+                                }
+                                cx.reveal_path(&path);
+                            }),
+                        ))
+                    })
+                    .when(self.page == Page::Keyboard, |el| {
+                        el.child(button(
+                            preset,
                             "reset-all",
                             "Restore Defaults",
                             !self.settings.shortcuts.is_empty(),
@@ -256,7 +329,13 @@ impl Render for Preferences {
                 .text_color(rgb(colors.error_text))
                 .child(error)
         }));
-        if self.keyboard {
+        if self.page == Page::Colors {
+            return root.child(self.color_page(cx));
+        }
+        if self.page == Page::Fonts {
+            return root.child(self.font_page(cx));
+        }
+        if self.page == Page::Keyboard {
             return root.child(self.keyboard_page(cx));
         }
         root.child(div().id("general-scroll").overflow_y_scroll().flex_1().min_h_0().child(div().p_6().flex().flex_col()
@@ -273,7 +352,7 @@ impl Render for Preferences {
                             .child("Theme"),
                     )
                     .child(div().flex().gap_2().children(Theme::ALL.map(|theme| {
-                        let sample = theme.colors();
+                        let sample = self.settings.palette(theme);
                         let selected = theme == self.settings.theme;
                         div()
                             .id(theme.label())
@@ -295,7 +374,7 @@ impl Render for Preferences {
                                     .justify_center()
                                     .bg(rgb(sample.paper))
                                     .text_color(rgb(sample.ink))
-                                    .font_family("Georgia")
+                                    .font_family(self.settings.book_font.clone())
                                     .text_size(px(30.))
                                     .child("Aa")
                                     .border_1()
@@ -503,7 +582,7 @@ impl Preferences {
     }
 
     fn keyboard_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let c = self.settings.theme.colors();
+        let c = self.settings.colors();
         div()
             .id("keys")
             .overflow_y_scroll()

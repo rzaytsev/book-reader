@@ -218,7 +218,7 @@ impl Connection {
                     .min_w_0()
                     .truncate()
                     .text_right()
-                    .text_color(rgb(c.ink))
+                    .text_color(rgb(c.dialog_text))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .child(value),
             )
@@ -254,10 +254,10 @@ impl Connection {
             .border_1()
             .border_color(rgb(c.border))
             .rounded_lg()
-            .bg(rgb(c.paper))
+            .bg(rgb(c.dialog))
             .shadow_lg()
-            .text_color(rgb(c.ink))
-            .text_size(px(13.))
+            .text_color(rgb(c.dialog_text))
+            .text_size(c.ui_px(13.))
             .on_mouse_down_out(cx.listener(|s, _, _, cx| {
                 s.popup = None;
                 cx.notify();
@@ -344,7 +344,7 @@ impl Connection {
                     .py_1()
                     .border_t_1()
                     .border_color(rgb(c.border))
-                    .text_size(px(11.))
+                    .text_size(c.ui_px(11.))
                     .text_color(rgb(c.muted))
                     .child("Keep at least one model checked."),
             );

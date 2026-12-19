@@ -31,8 +31,8 @@ impl Section {
 impl Index {
     pub fn build(source: &Source) -> Self {
         match source {
-            Source::Pdf { path, .. } => Self(
-                pdf::search_text(path)
+            Source::Pdf { path, ocr, .. } => Self(
+                pdf::search_text(path, ocr)
                     .into_iter()
                     .enumerate()
                     .map(|(index, text)| Section {

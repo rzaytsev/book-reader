@@ -14,6 +14,8 @@ impl AssetSource for Assets {
             "sidebar" => {
                 r#"<rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M9 4v16M5.5 8h.5m-.5 4h.5"/>"#
             }
+            "focus-mode" => r#"<path d="M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5M8 10h8m-8 4h8"/>"#,
+            "trim" => r#"<path d="M6 3v15h15M3 6h15v15M10 10h4v4h-4z"/>"#,
             "history" => r#"<path d="M3 5v5h5M3 10a9 9 0 1 1 1 7M12 7v5l3 2"/>"#,
             "search" => r#"<circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/>"#,
             "folder" => {

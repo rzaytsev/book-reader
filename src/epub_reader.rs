@@ -199,9 +199,10 @@ fn decode(bytes: &[u8]) -> Cow<'_, str> {
         _ => None,
     } {
         let units: Vec<_> = data
-            .chunks_exact(2)
-            .map(|pair| {
-                let pair = [pair[0], pair[1]];
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&pair| {
                 if little_endian {
                     u16::from_le_bytes(pair)
                 } else {
@@ -626,6 +627,26 @@ mod tests {
         document::Content,
         selection::{Location, Selection},
     };
+
+    #[test]
+    fn decode_utf16_bom_and_ignore_an_incomplete_last_unit() {
+        for little in [true, false] {
+            let mut bytes = if little {
+                vec![0xff, 0xfe]
+            } else {
+                vec![0xfe, 0xff]
+            };
+            for unit in "π📖".encode_utf16() {
+                bytes.extend(if little {
+                    unit.to_le_bytes()
+                } else {
+                    unit.to_be_bytes()
+                });
+            }
+            bytes.push(0x41);
+            assert_eq!(decode(&bytes), "π📖");
+        }
+    }
 
     #[test]
     fn numbered_code_selection_keeps_only_code() {

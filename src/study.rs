@@ -18,21 +18,37 @@ impl Book {
         }
     }
 
-    pub fn marks(&self) -> Vec<Selection> {
-        let (Ok(notes), Ok(content)) = (&self.notebook, &self.displayed.content) else {
+    pub fn marks(&self, displayed: &crate::Displayed) -> Vec<Selection> {
+        let (Ok(notes), Ok(content)) = (&self.notebook, &displayed.content) else {
             return Vec::new();
         };
         notes
             .entries
             .iter()
-            .filter(|e| {
-                e.place.position.index == self.displayed.index
-                    && matches!(e.kind, Kind::Note | Kind::Highlight)
-            })
+            .filter(|e| matches!(e.kind, Kind::Note | Kind::Highlight))
             .filter_map(|e| {
-                e.place
-                    .selection
-                    .filter(|s| s.valid_for(content) && s.text(content) == e.quote)
+                let selection = e.place.selection?;
+                let offset = displayed.index.checked_sub(e.place.position.index)?;
+                if let Content::Pdf(page) = content
+                    && selection.last_block() > 0
+                {
+                    let text = &page.text.as_ref()?.content;
+                    let part = selection.pdf_part(offset, text.len())?;
+                    if !part.valid_for(content) {
+                        return None;
+                    }
+                    let quote = part.text(content);
+                    let matches = if offset == 0 {
+                        e.quote.starts_with(&quote)
+                    } else if offset == selection.last_block() {
+                        e.quote.ends_with(&quote)
+                    } else {
+                        e.quote.contains(&quote)
+                    };
+                    return matches.then_some(part);
+                }
+                (offset == 0 && selection.valid_for(content) && selection.text(content) == e.quote)
+                    .then_some(selection)
             })
             .collect()
     }
@@ -44,20 +60,24 @@ impl Book {
         }
         let frame = self.scroll.bounds();
         let target = point(frame.center().x, frame.top() + frame.size.height * 0.25);
-        self.geometry
-            .location(self.displayed.content.as_ref().ok()?, target, true)
+        self.geometry.location(
+            self.displayed.index,
+            self.displayed.content.as_ref().ok()?,
+            target,
+            true,
+        )
     }
 
     pub fn adapt_to_width(&mut self, width: f32) {
+        if self.source.is_pdf() {
+            self.layout_pdf(width);
+            return;
+        }
         let old = self.geometry.width;
         if old <= 0. || (old - width).abs() < 1. || self.reveal.is_some() {
             return;
         }
-        if self.source.is_pdf() {
-            self.scroll.set_offset(self.scroll.offset() * (width / old));
-        } else {
-            self.reveal = self.reading_anchor();
-        }
+        self.reveal = self.reading_anchor();
     }
 
     pub fn reveal_match(&mut self) {
@@ -76,21 +96,26 @@ impl Book {
                         layout.position_for_index(byte - offset)
                     })
             }
-            Ok(Content::Pdf(page)) => self.geometry.pdf.get().and_then(|bounds| {
-                let glyph = page
-                    .text
-                    .as_ref()?
-                    .glyphs
-                    .iter()
-                    .find(|g| g.range.end > byte)?;
-                Some(
-                    bounds.origin
-                        + point(
-                            bounds.size.width * glyph.rect[0],
-                            bounds.size.height * glyph.rect[1],
-                        ),
-                )
-            }),
+            Ok(Content::Pdf(page)) => self
+                .geometry
+                .pdf
+                .get(&self.displayed.index)
+                .and_then(|b| b.get())
+                .and_then(|bounds| {
+                    let glyph = page
+                        .text
+                        .as_ref()?
+                        .glyphs
+                        .iter()
+                        .find(|g| g.range.end > byte)?;
+                    Some(
+                        bounds.origin
+                            + point(
+                                bounds.size.width * glyph.rect[0],
+                                bounds.size.height * glyph.rect[1],
+                            ),
+                    )
+                }),
             _ => None,
         };
         if let Some(target) = target {
@@ -164,20 +189,33 @@ impl Reader {
 
     pub fn arrive(&mut self, tab: usize, place: Place, cx: &mut Context<Self>) {
         let book = &mut self.tabs[tab];
-        let Position { index, x, y, zoom } = place.position;
+        let Position { x, y, zoom, .. } = place.position;
         book.geometry = Default::default();
+        book.pdf_width = 0.;
         book.zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
         book.scroll.set_offset(point(px(x.min(0.)), px(y.min(0.))));
-        book.contents_scroll
-            .scroll_to_item(index, gpui::ScrollStrategy::Center);
+
         let selection = place.selection.filter(|s| {
-            book.displayed
-                .content
-                .as_ref()
-                .is_ok_and(|content| s.valid_for(content))
+            book.displayed.content.as_ref().is_ok_and(|content| {
+                if let Content::Pdf(page) = content
+                    && s.last_block() > 0
+                {
+                    return s.last_block() < book.source.len() - book.displayed.index
+                        && s.last_block() <= 128
+                        && page.text.as_ref().is_some_and(|text| {
+                            text.content.is_char_boundary(s.anchor.min(s.end).1)
+                        });
+                }
+                s.valid_for(content)
+            })
         });
         book.reveal = selection.map(|s| s.anchor.min(s.end));
-        book.save_position(&self.storage);
+        if std::mem::take(&mut book.land_at_bottom) {
+            book.scroll.scroll_to_bottom();
+            self.queue_tab_save(tab, cx);
+        } else {
+            book.save_position(&self.storage);
+        }
         if tab == self.active_tab {
             self.clear_selection();
             self.selection = selection;
@@ -209,13 +247,15 @@ impl Reader {
         if self.picker.is_some() || self.opening || book.loading {
             return;
         }
-        let Ok(content) = &book.displayed.content else {
+        if book.displayed.content.is_err() {
             return;
-        };
+        }
         let selection = self
             .selection
             .filter(|s| s.end != s.anchor && kind != Kind::Bookmark);
-        let quote = selection.map(|s| s.text(content)).unwrap_or_default();
+        let quote = selection
+            .map(|s| book.selection_text(s))
+            .unwrap_or_default();
         if kind != Kind::Bookmark && quote.trim().is_empty() {
             return;
         }

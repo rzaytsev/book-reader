@@ -107,6 +107,7 @@ impl Reader {
                     if let Some(path) = requested {
                         reader.open(path, window, cx);
                     }
+                    reader.open_next(window, cx);
                     cx.notify();
                 })
                 .ok();

@@ -43,14 +43,9 @@ impl Reader {
         let excerpt = self
             .book()
             .zip(self.selection)
-            .and_then(|(b, s)| {
-                b.displayed
-                    .content
-                    .as_ref()
-                    .ok()
-                    .map(|content| s.text(content))
-            })
+            .map(|(b, s)| b.selection_text(s))
             .filter(|s| !s.trim().is_empty());
+        self.focus_mode = false;
         self.chat_open = true;
         if let Some(editor) = self.chat_editor(cx) {
             editor.update(cx, |p, cx| {
@@ -79,7 +74,7 @@ impl Reader {
         let log = Notebook::for_path(&key.0, &key.1);
         let source = log.clone();
         let read = cx.background_spawn(async move { source.chat() });
-        let colors = self.settings.theme.colors();
+        let colors = self.settings.colors();
         let reader = cx.weak_entity();
         let connection = self.connection.clone();
         let editor = cx.new(|cx: &mut Context<Picker>| {
@@ -258,7 +253,7 @@ impl Picker {
                 div()
                     .py_5()
                     .text_color(rgb(c.muted))
-                    .line_height(px(20.))
+                    .line_height(c.ui_px(20.))
                     .child(hint),
             );
         }
@@ -271,17 +266,18 @@ impl Picker {
                     .flex_col()
                     .gap_2()
                     .py_3()
-                    .line_height(px(20.))
+                    .line_height(c.ui_px(20.))
                     .child(
                         div()
                             .rounded_lg()
                             .p_3()
-                            .bg(rgb(c.active))
+                            .bg(rgb(c.question))
+                            .text_color(rgb(c.question_text))
                             .when(!t.excerpt.is_empty(), |el| {
                                 el.child(
                                     div()
                                         .mb_2()
-                                        .text_size(px(12.))
+                                        .text_size(c.ui_px(12.))
                                         .truncate()
                                         .text_color(rgb(c.muted))
                                         .child(t.excerpt.replace('\n', " ")),
@@ -310,7 +306,7 @@ impl Picker {
                                         ))
                                     },
                                 )
-                                .text_size(px(11.))
+                                .text_size(c.ui_px(11.))
                                 .h(px(23.)),
                             ),
                     )
@@ -329,10 +325,10 @@ impl Picker {
             .size_full()
             .min_h_0()
             .overflow_hidden()
-            .bg(rgb(c.paper))
+            .bg(rgb(c.chat))
             .border_l_1()
             .border_color(rgb(c.border))
-            .text_color(rgb(c.ink))
+            .text_color(rgb(c.chat_text))
             .child(
                 div()
                     .flex()
@@ -355,7 +351,7 @@ impl Picker {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(11.))
+                                    .text_size(c.ui_px(11.))
                                     .text_color(rgb(c.muted))
                                     .child(chat.title.clone()),
                             ),
@@ -390,7 +386,8 @@ impl Picker {
                     .mx_2()
                     .px_2()
                     .rounded_md()
-                    .bg(rgb(c.active))
+                    .bg(rgb(c.question))
+                    .text_color(rgb(c.question_text))
                     .flex()
                     .items_center()
                     .child(
@@ -441,7 +438,7 @@ impl Picker {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(11.))
+                            .text_size(c.ui_px(11.))
                             .text_color(rgb(c.muted))
                             .child(notice),
                     )

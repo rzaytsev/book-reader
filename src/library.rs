@@ -169,7 +169,7 @@ impl Reader {
         focus.focus(window);
         let mut picker = Picker::base(
             cx.weak_entity(),
-            self.settings.theme.colors(),
+            self.settings.colors(),
             focus,
             Mode::Library,
         );
@@ -198,7 +198,7 @@ impl Reader {
             return;
         }
         let reader = cx.weak_entity();
-        let colors = self.settings.theme.colors();
+        let colors = self.settings.colors();
         let cached = self.library.clone();
         let directories = self.settings.directories.clone();
         self.picker =
@@ -475,15 +475,17 @@ impl Picker {
             .px_4()
             .border_b_1()
             .border_color(rgb(colors.border))
-            .text_size(px(if matches!(self.mode, Mode::Chat(_)) {
+            .text_size(colors.ui_px(if matches!(self.mode, Mode::Chat(_)) {
                 14.
             } else {
                 17.
             }))
             .text_color(rgb(if placeholder {
                 colors.muted
+            } else if matches!(self.mode, Mode::Chat(_)) {
+                colors.chat_text
             } else {
-                colors.ink
+                colors.dialog_text
             }))
             .cursor(CursorStyle::IBeam)
             .gap_3()
@@ -710,7 +712,7 @@ impl Picker {
             )
             .absolute()
             .inset_0()
-            .bg(rgba(0x101c195c))
+            .bg(rgba((self.colors.backdrop << 8) | 0x5c))
             .flex()
             .justify_center()
             .items_start()
@@ -757,8 +759,8 @@ impl Render for Picker {
                     .shadow_lg()
                     .border_1()
                     .border_color(rgb(colors.border))
-                    .bg(rgb(colors.paper))
-                    .text_color(rgb(colors.ink))
+                    .bg(rgb(colors.dialog))
+                    .text_color(rgb(colors.dialog_text))
                     .child(input)
                     .child(
                         uniform_list(
@@ -816,7 +818,7 @@ impl Render for Picker {
                                                         .child(
                                                             div()
                                                                 .truncate()
-                                                                .text_size(px(11.))
+                                                                .text_size(colors.ui_px(11.))
                                                                 .text_color(rgb(colors.muted))
                                                                 .child(file.folder.clone()),
                                                         ),
@@ -824,7 +826,7 @@ impl Render for Picker {
                                                 .child(
                                                     div()
                                                         .flex_none()
-                                                        .text_size(px(11.))
+                                                        .text_size(colors.ui_px(11.))
                                                         .text_color(rgb(colors.muted))
                                                         .child(file.format),
                                                 ),
@@ -849,7 +851,7 @@ impl Render for Picker {
                             .border_t_1()
                             .border_color(rgb(colors.border))
                             .text_color(rgb(colors.muted))
-                            .text_size(px(11.))
+                            .text_size(colors.ui_px(11.))
                             .rounded_b_xl()
                             .bg(rgb(colors.panel))
                             .child(result_text)

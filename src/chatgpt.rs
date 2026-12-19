@@ -117,7 +117,7 @@ impl Connection {
     pub fn new(settings: &crate::Settings, reader: gpui::WeakEntity<crate::Reader>) -> Self {
         Self {
             reader,
-            colors: settings.theme.colors(),
+            colors: settings.colors(),
             preferences: settings.models.clone(),
             popup: None,
             login: None,

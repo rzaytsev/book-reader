@@ -57,6 +57,8 @@ pub const KEYS: &[Shortcut] = &[
         READ,
         ToggleContents
     ),
+    key!("focus-mode", "Focus mode", "cmd-shift-f", READ, ToggleFocus),
+    key!("trim", "Trim PDF margins", "cmd-shift-m", READ, ToggleTrim),
     key!("split", "Toggle split view", "cmd-\\", READ, ToggleSplit),
     key!("find", "Find in book", "cmd-f", READ, FindInBook),
     key!("bookmark", "Bookmark position", "cmd-d", READ, Bookmark),
@@ -115,14 +117,14 @@ pub const KEYS: &[Shortcut] = &[
     ),
     key!(
         "menu-up",
-        "Previous selection action",
+        "Scroll up / previous selection action",
         "up",
         READ,
         MenuAction::Up
     ),
     key!(
         "menu-down",
-        "Next selection action",
+        "Scroll down / next selection action",
         "down",
         READ,
         MenuAction::Down

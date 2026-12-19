@@ -7,6 +7,7 @@ use gpui::{
 struct Translation {
     focus: FocusHandle,
     colors: Colors,
+    interface_font: gpui::SharedString,
     model: String,
     language: &'static str,
     result: Option<Result<String, String>>,
@@ -17,10 +18,7 @@ impl Reader {
         let Some((book, selection)) = self.book().zip(self.selection) else {
             return;
         };
-        let Ok(content) = &book.displayed.content else {
-            return;
-        };
-        let text = selection.text(content);
+        let text = book.selection_text(selection);
         if text.trim().is_empty() {
             return;
         }
@@ -34,7 +32,10 @@ impl Reader {
             self.show_preferences(cx);
             return;
         };
-        let colors = self.settings.theme.colors();
+        let connection = self.connection.clone();
+        let interface_font = self.settings.interface_font.clone();
+        let reader = cx.weak_entity();
+        let colors = self.settings.colors();
         let bounds = Bounds::centered(None, size(px(540.), px(410.)), cx);
         let popup = cx.open_window(
             WindowOptions {
@@ -48,6 +49,14 @@ impl Reader {
             },
             |window, cx| {
                 cx.new(|cx: &mut Context<Translation>| {
+                    cx.observe(&connection, move |view, connection, cx| {
+                        if let Some(reader) = reader.upgrade() {
+                            view.interface_font = reader.read(cx).settings.interface_font.clone();
+                        }
+                        view.colors = connection.read(cx).colors;
+                        cx.notify();
+                    })
+                    .detach();
                     let focus = cx.focus_handle();
                     focus.focus(window);
                     let task =
@@ -64,6 +73,7 @@ impl Reader {
                     Translation {
                         focus,
                         colors,
+                        interface_font,
                         model,
                         language,
                         result: None,
@@ -96,8 +106,8 @@ impl Render for Translation {
             .min_h_0()
             .overflow_y_scroll()
             .p_5()
-            .text_size(px(16.))
-            .line_height(px(25.));
+            .text_size(c.ui_px(16.))
+            .line_height(c.ui_px(25.));
         let mut copy = None;
         match &self.result {
             None => body = body.text_color(rgb(c.muted)).child("Translating…"),
@@ -113,8 +123,8 @@ impl Render for Translation {
                             .border_t_1()
                             .border_color(rgb(c.border))
                             .pt_4()
-                            .text_size(px(14.))
-                            .line_height(px(22.))
+                            .text_size(c.ui_px(14.))
+                            .line_height(c.ui_px(22.))
                             .child(
                                 div()
                                     .mb_2()
@@ -140,10 +150,10 @@ impl Render for Translation {
             .size_full()
             .flex()
             .flex_col()
-            .font_family(".AppleSystemUIFont")
-            .text_size(px(13.))
-            .bg(rgb(c.paper))
-            .text_color(rgb(c.ink))
+            .font_family(self.interface_font.clone())
+            .text_size(c.ui_px(13.))
+            .bg(rgb(c.dialog))
+            .text_color(rgb(c.dialog_text))
             .child(
                 div()
                     .flex()
@@ -155,7 +165,7 @@ impl Render for Translation {
                     .border_color(rgb(c.border))
                     .child(
                         div()
-                            .text_size(px(17.))
+                            .text_size(c.ui_px(17.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(self.language),
                     )

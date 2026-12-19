@@ -18,18 +18,25 @@ const FOOTER: f32 = 44.;
 
 // GPUI's two-line clamp estimates space as twice the row width. A word
 // wrapped early on line one can push the ellipsis outside the second line.
-fn chapter_label(label: SharedString, width: f32, active: bool, cx: &App) -> impl IntoElement {
-    let mut font = gpui::font(".AppleSystemUIFont");
+fn chapter_label(
+    label: SharedString,
+    width: f32,
+    active: bool,
+    family: SharedString,
+    colors: Colors,
+    cx: &App,
+) -> impl IntoElement {
+    let mut font = gpui::font(family);
     if active {
         font.weight = FontWeight::SEMIBOLD;
     }
-    let mut wrapper = cx.text_system().line_wrapper(font, px(13.));
+    let mut wrapper = cx.text_system().line_wrapper(font, colors.ui_px(13.));
     let fragments = [gpui::LineFragment::Text { text: &label }];
     let split = wrapper.wrap_line(&fragments, px(width)).next();
     let lines = div()
         .flex_1()
         .min_w_0()
-        .line_height(px(17.))
+        .line_height(colors.ui_px(17.))
         .overflow_hidden()
         .whitespace_nowrap();
     if let Some(boundary) = split {
@@ -50,9 +57,10 @@ fn chapter_label(label: SharedString, width: f32, active: bool, cx: &App) -> imp
 
 impl Render for Reader {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = self.settings.theme.colors();
+        let colors = self.settings.colors();
         let sidebar = self.sidebar_width(window);
-        let chat = self.chat_editor(cx);
+        let focus = self.focus_mode && self.book().is_some();
+        let chat = if focus { None } else { self.chat_editor(cx) };
         let full = f32::from(window.viewport_size().width);
         let chat_width = (full * 0.34).clamp(328., 480.);
         let overlay = full - chat_width < if self.split.is_some() { 620. } else { 320. };
@@ -62,28 +70,52 @@ impl Render for Reader {
             } else {
                 0.
             };
-        let visible = self.settings.sidebar_visible
+        let docked = !focus
             && (chat.is_none() || viewport - sidebar > 435.)
             && (self.split.is_none() || viewport - sidebar > 625.);
+        if docked {
+            self.contents_overlay = false;
+        }
+        let visible = docked && self.settings.sidebar_visible;
         let width = viewport - if visible { sidebar + 6. } else { 0. };
-        let body = if let Some(book) = self.book() {
+        let body = if self.book().is_some() {
+            let panes = self
+                .split
+                .filter(|_| !focus)
+                .map(Vec::from)
+                .unwrap_or_else(|| vec![self.active_tab]);
+            let pane_width = (width - (panes.len() - 1) as f32) / panes.len() as f32;
+            for (index, book) in self.tabs.iter_mut().enumerate() {
+                if book.source.is_pdf() && !panes.contains(&index) {
+                    book.pending.clear();
+                    for old in book.cache.drain(..) {
+                        old.release(window, cx);
+                    }
+                }
+                if index != self.active_tab
+                    || !book.sidebar.previews
+                    || !(visible || self.contents_overlay)
+                {
+                    book.sidebar.clear_images(window, cx);
+                }
+            }
+            for &tab in &panes {
+                self.tabs[tab].adapt_to_width(pane_width);
+                self.prepare_pdf(tab, window, cx);
+            }
+            self.tabs[self.active_tab].sync_contents();
+            let book = &self.tabs[self.active_tab];
             let mut body = div()
                 .flex()
                 .flex_1()
                 .min_h_0()
                 .children(visible.then(|| self.sidebar(book, sidebar, colors, cx)))
                 .children(visible.then(|| self.sidebar_divider(sidebar, colors, cx)));
-            let panes = self
-                .split
-                .map(Vec::from)
-                .unwrap_or_else(|| vec![self.active_tab]);
-            let pane_width = (width - (panes.len() - 1) as f32) / panes.len() as f32;
             for (slot, tab) in panes.into_iter().enumerate() {
-                self.tabs[tab].adapt_to_width(pane_width);
                 let book = &self.tabs[tab];
                 let mut geometry = Geometry {
                     width: pane_width,
-                    marks: book.marks(),
+
                     ..Default::default()
                 };
                 if slot > 0 {
@@ -96,7 +128,7 @@ impl Render for Reader {
                     .flex()
                     .flex_col()
                     .overflow_hidden();
-                if self.split.is_some() {
+                if self.split.is_some() && !focus {
                     let active = tab == self.active_tab;
                     pane = pane.child(
                         div()
@@ -130,7 +162,9 @@ impl Render for Reader {
                 }
                 body = body.child(
                     pane.child(self.reading_view(tab, pane_width, colors, &mut geometry, cx))
-                        .child(self.footer(tab, colors, &geometry, cx)),
+                        .when(!focus, |el| {
+                            el.child(self.footer(tab, colors, &geometry, cx))
+                        }),
                 );
                 self.tabs[tab].geometry = geometry;
                 if self.tabs[tab].reveal.is_some() {
@@ -155,6 +189,20 @@ impl Render for Reader {
                         .child(chat),
                 );
             }
+            if self.contents_overlay {
+                body = body.relative().child(
+                    div()
+                        .id("floating-contents")
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .h_full()
+                        .flex()
+                        .occlude()
+                        .shadow_lg()
+                        .child(self.sidebar(&self.tabs[self.active_tab], sidebar, colors, cx)),
+                );
+            }
             body.into_any_element()
         } else {
             self.welcome(f32::from(window.viewport_size().height), colors, cx)
@@ -164,6 +212,8 @@ impl Render for Reader {
             .key_context("BookReader")
             .track_focus(&self.focus)
             .relative()
+            .on_action(cx.listener(|r, _: &crate::ToggleFocus, w, cx| r.toggle_focus(w, cx)))
+            .on_action(cx.listener(|r, _: &crate::ToggleTrim, _, cx| r.toggle_trim(cx)))
             .on_action(cx.listener(|r, _: &crate::AskChat, w, cx| r.ask_chat(w, cx)))
             .on_action(cx.listener(|r, _: &crate::FindInBook, w, cx| r.find(w, cx)))
             .on_action(
@@ -221,7 +271,9 @@ impl Render for Reader {
                 cx.listener(|reader, _: &Previous, window, cx| reader.move_by(-1, window, cx)),
             )
             .on_action(cx.listener(|reader, _: &Next, window, cx| reader.move_by(1, window, cx)))
-            .on_action(cx.listener(|reader, _: &ToggleContents, _, cx| reader.toggle_contents(cx)))
+            .on_action(cx.listener(move |reader, _: &ToggleContents, _, cx| {
+                reader.toggle_contents(docked, cx)
+            }))
             .on_action(
                 cx.listener(|reader, _: &ZoomIn, _, cx| reader.change_zoom(reader.zoom() + 10, cx)),
             )
@@ -262,9 +314,7 @@ impl Render for Reader {
                 }
             }))
             .on_drop(cx.listener(|reader, files: &ExternalPaths, window, cx| {
-                if let Some(path) = files.paths().first() {
-                    reader.open(path.clone(), window, cx);
-                }
+                reader.open_books(files.paths().iter().cloned(), window, cx);
             }))
             .flex()
             .flex_col()
@@ -272,9 +322,13 @@ impl Render for Reader {
             .overflow_hidden()
             .bg(rgb(colors.paper))
             .text_color(rgb(colors.ink))
-            .font_family(".AppleSystemUIFont")
-            .text_size(px(13.))
-            .children(self.book().map(|book| self.toolbar(book, colors, cx)))
+            .font_family(self.settings.interface_font.clone())
+            .text_size(colors.ui_px(13.))
+            .children(
+                self.book()
+                    .filter(|_| !focus)
+                    .map(|book| self.toolbar(book, colors, docked, cx)),
+            )
             .children(self.error.as_ref().map(|message| {
                 div()
                     .flex()
@@ -298,7 +352,11 @@ impl Render for Reader {
                         }),
                     ))
             }))
-            .children(self.book().map(|book| self.study_bar(book, colors, cx)))
+            .children(
+                self.book()
+                    .filter(|_| !focus)
+                    .map(|book| self.study_bar(book, colors, cx)),
+            )
             .child(body)
             .children(
                 self.diagram
@@ -316,26 +374,71 @@ impl Render for Reader {
 }
 
 impl Reader {
-    fn toolbar(&self, book: &Book, colors: Colors, cx: &mut Context<Self>) -> impl IntoElement {
+    fn toolbar(
+        &self,
+        book: &Book,
+        colors: Colors,
+        docked: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let shown = if docked {
+            self.settings.sidebar_visible
+        } else {
+            self.contents_overlay
+        };
+        let shortcut = self.settings.shortcut("contents");
+        let label = if shown {
+            "Hide contents"
+        } else {
+            "Show contents"
+        };
         div()
             .h(px(50.))
             .flex_none()
             .flex()
             .items_center()
             .gap_1()
-            .pl(px(88.))
-            .pr_3()
+            .px_3()
             .border_b_1()
             .border_color(rgb(colors.border))
-            .bg(rgb(colors.panel))
-            .child(tool(
-                colors,
-                "sidebar",
-                format!("Toggle contents   {}", self.settings.shortcut("contents")),
-                true,
-                self.settings.sidebar_visible,
-                cx.listener(|reader, _, _, cx| reader.toggle_contents(cx)),
-            ))
+            .bg(rgb(colors.toolbar))
+            .text_color(rgb(colors.toolbar_text))
+            .child(
+                div()
+                    .id("sidebar")
+                    .h(px(30.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .when(shown, |el| {
+                        el.bg(rgb(colors.active)).text_color(rgb(colors.accent))
+                    })
+                    .hover(move |style| style.bg(rgb(colors.hover)))
+                    .tooltip(move |_, cx| hint(colors, label.into(), cx))
+                    .on_click(
+                        cx.listener(move |reader, _, _, cx| reader.toggle_contents(docked, cx)),
+                    )
+                    .child(icon(
+                        "sidebar",
+                        17.,
+                        if shown {
+                            colors.accent
+                        } else {
+                            colors.toolbar_text
+                        },
+                    ))
+                    .child("Contents")
+                    .child(
+                        div()
+                            .text_size(colors.ui_px(11.))
+                            .text_color(rgb(colors.muted))
+                            .child(shortcut),
+                    ),
+            )
             .child(
                 div()
                     .id("library")
@@ -370,6 +473,7 @@ impl Reader {
                     .mx_2()
                     .rounded_lg()
                     .bg(rgb(colors.paper))
+                    .text_color(rgb(colors.ink))
                     .border_1()
                     .border_color(rgb(colors.border))
                     .child(tool(
@@ -392,7 +496,7 @@ impl Reader {
                         .h(px(28.))
                         .w(px(48.))
                         .px_0()
-                        .text_size(px(12.)),
+                        .text_size(colors.ui_px(12.)),
                     )
                     .child(tool(
                         colors,
@@ -418,10 +522,50 @@ impl Reader {
         )
     }
 
+    fn move_dragged_tab(
+        &mut self,
+        source: &std::sync::Arc<crate::Source>,
+        x: gpui::Pixels,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(from) = self
+            .tabs
+            .iter()
+            .position(|b| std::sync::Arc::ptr_eq(&b.source, source))
+        else {
+            return;
+        };
+        // Child bounds exclude the strip's scroll offset and the split-off tab.
+        let x = x - self.tabs_scroll.offset().x;
+        let target = (0..self.tabs.len())
+            .filter(|&i| self.split.is_none_or(|panes| panes[1] != i))
+            .enumerate()
+            .filter_map(|(slot, i)| {
+                let bounds = self.tabs_scroll.bounds_for_item(slot)?;
+                Some(((bounds.center().x - x).abs(), i))
+            })
+            .min_by(|a, b| f32::from(a.0).total_cmp(&f32::from(b.0)));
+        if let Some((_, to)) = target {
+            self.reorder_tab(from, to, cx);
+        }
+    }
+
     fn tab_strip(&self, colors: Colors, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("book-tabs")
             .track_scroll(&self.tabs_scroll)
+            .on_drag_move(
+                cx.listener(|reader, event: &gpui::DragMoveEvent<DraggedTab>, _, cx| {
+                    let pos = event.event.position;
+                    if event.bounds.contains(&pos) {
+                        let source = event.drag(cx).0.clone();
+                        reader.move_dragged_tab(&source, pos.x, cx);
+                    }
+                }),
+            )
+            .on_drop(cx.listener(|reader, dragged: &DraggedTab, window, cx| {
+                reader.move_dragged_tab(&dragged.0, window.mouse_position().x, cx);
+            }))
             .overflow_x_scroll()
             .flex_1()
             .min_w_0()
@@ -437,45 +581,33 @@ impl Reader {
                     .filter(|(index, _)| self.split.is_none_or(|panes| panes[1] != *index))
                     .map(|(index, book)| {
                         let active = index == self.active_tab;
-                        let title = book.title.clone();
-                        div()
+                        let face = TabFace {
+                            family: self.settings.interface_font.clone(),
+                            colors,
+                            title: book.title.clone(),
+                            pdf: book.source.is_pdf(),
+                            active,
+                        };
+                        face.element()
                             .id(("book-tab", index))
-                            .h(px(33.))
-                            .w(px(196.))
-                            .max_w_full()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap_2()
-                            .pl_3()
-                            .pr_1()
-                            .rounded_lg()
                             .when(active, |tab| {
-                                tab.bg(rgb(colors.paper))
+                                tab.bg(rgb(colors.tab))
+                                    .text_color(rgb(colors.tab_text))
                                     .shadow_sm()
                                     .font_weight(FontWeight::MEDIUM)
                             })
                             .when(!active, |tab| {
-                                tab.text_color(rgb(colors.muted))
+                                tab.text_color(rgb(colors.tab_inactive))
                                     .hover(move |style| style.bg(rgb(colors.hover)))
                             })
-                            .tooltip(move |_, cx| hint(colors, title.clone(), cx))
+                            .on_drag(DraggedTab(book.source.clone()), move |_, _, _, cx| {
+                                cx.new(|_| face.clone())
+                            })
+                            .drag_over::<DraggedTab>(|style, _, _, _| style.opacity(0.25))
                             .cursor_pointer()
                             .on_click(cx.listener(move |reader, _, window, cx| {
                                 reader.select_tab(index, window, cx)
                             }))
-                            .child(icon(
-                                if book.source.is_pdf() { "file" } else { "book" },
-                                16.,
-                                if active { colors.accent } else { colors.muted },
-                            ))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .truncate()
-                                    .child(book.title.clone()),
-                            )
                             .child(
                                 div()
                                     .id("close-tab")
@@ -533,7 +665,7 @@ impl Reader {
                     .child(
                         div()
                             .mt_3()
-                            .font_family("Georgia")
+                            .font_family(self.settings.book_font.clone())
                             .text_size(px(42.))
                             .line_height(px(54.))
                             .child("Book Reader"),
@@ -541,7 +673,7 @@ impl Reader {
                     .child(
                         div()
                             .mt_1()
-                            .text_size(px(14.))
+                            .text_size(colors.ui_px(14.))
                             .text_color(rgb(colors.muted))
                             .child(if self.opening {
                                 "Opening book…"
@@ -600,7 +732,7 @@ impl Reader {
             .flex_none()
             .flex()
             .justify_center()
-            .bg(rgb(colors.panel))
+            .bg(rgb(colors.sidebar))
             .cursor(CursorStyle::ResizeLeftRight)
             .hover(move |style| style.bg(rgb(colors.active)))
             .when(self.resizing.is_some(), |el| el.bg(rgb(colors.active)))
@@ -671,8 +803,8 @@ impl Reader {
                 .gap_1()
                 .child(
                     div()
-                        .text_size(px(15.))
-                        .line_height(px(19.))
+                        .text_size(colors.ui_px(15.))
+                        .line_height(colors.ui_px(19.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .line_clamp(2)
                         .child(book.title.clone()),
@@ -680,7 +812,7 @@ impl Reader {
                 .child(
                     div()
                         .truncate()
-                        .text_size(px(12.))
+                        .text_size(colors.ui_px(12.))
                         .text_color(rgb(colors.muted))
                         .child(if book.subtitle.is_empty() {
                             "EPUB".into()
@@ -698,47 +830,137 @@ impl Reader {
         colors: Colors,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let current = book.displayed.index;
-        let pdf = book.source.is_pdf();
+        let current = book.contents_row;
         let source = book.source.clone();
-        let count = source.len();
+        let previews = book.sidebar.previews;
+        let rows = book.sidebar.rows.clone().filter(|_| !previews);
+        let pages_only = source.is_pdf() && rows.is_none();
+        let count = rows
+            .as_ref()
+            .map_or_else(|| source.len(), |rows| rows.len());
         let loading = book.loading;
         div()
             .w(px(width))
             .flex_none()
             .flex()
             .flex_col()
-            .bg(rgb(colors.panel))
+            .bg(rgb(colors.sidebar))
+            .text_color(rgb(colors.sidebar_text))
             .child(self.book_details(book, width, colors))
             .child(
                 div()
-                    .px_5()
+                    .px_2()
                     .pt_5()
                     .pb_2()
-                    .text_size(px(11.))
+                    .text_size(colors.ui_px(11.))
                     .flex()
                     .justify_between()
                     .items_center()
                     .text_color(rgb(colors.muted))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(if pdf {
-                        "PAGES"
-                    } else {
-                        "CONTENTS"
-                    }))
-                    .child(div().text_size(px(11.)).child(count.to_string())),
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(
+                        if book.sidebar.detecting {
+                            "SCANNING"
+                        } else if pages_only {
+                            "PAGES"
+                        } else if source.outline().is_some_and(|o| o.generated) {
+                            "DETECTED"
+                        } else {
+                            "CONTENTS"
+                        },
+                    ))
+                    .when(source.is_pdf(), |el| {
+                        el.child(
+                            button(
+                                colors,
+                                "page-previews",
+                                if previews {
+                                    if source.outline().is_some() {
+                                        "Contents"
+                                    } else {
+                                        "List"
+                                    }
+                                } else {
+                                    "Previews"
+                                },
+                                true,
+                                previews,
+                                cx.listener(|reader, _, _, cx| reader.toggle_previews(cx)),
+                            )
+                            .h(px(24.)),
+                        )
+                    })
+                    .when(!source.is_pdf(), |el| el.child(count.to_string())),
             )
             .child(
                 uniform_list(
-                    "contents-list",
+                    if previews {
+                        "page-thumbnails"
+                    } else {
+                        "contents-list"
+                    },
                     count,
-                    cx.processor(move |_reader, range: std::ops::Range<usize>, _, cx| {
+                    cx.processor(move |reader, range: std::ops::Range<usize>, window, cx| {
+                        if previews {
+                            reader.thumbnails(range.clone(), window, cx);
+                        }
                         range
                             .map(|index| {
-                                let active = index == current;
-                                let label = source.label(index);
+                                let active = Some(index) == current;
+                                if previews {
+                                    let picture = reader.tabs[reader.active_tab]
+                                        .sidebar
+                                        .images
+                                        .get(&index)
+                                        .and_then(Option::as_ref);
+                                    return div().h(px(150.)).px_2().py_1().child(
+                                        div()
+                                            .id(("preview", index))
+                                            .rounded_md()
+                                            .size_full()
+                                            .flex()
+                                            .flex_col()
+                                            .items_center()
+                                            .justify_center()
+                                            .gap_1()
+                                            .when(active, |row| row.bg(rgb(colors.chapter)))
+                                            .cursor_pointer()
+                                            .hover(move |s| s.bg(rgb(colors.hover)))
+                                            .on_click(cx.listener(move |r, _, w, cx| {
+                                                r.jump_pdf(index, 0., w, cx)
+                                            }))
+                                            .child(
+                                                div()
+                                                    .w(px((width - 30.).min(115.)))
+                                                    .h(px(112.))
+                                                    .children(picture.map(|pic| {
+                                                        img(pic.image.clone())
+                                                            .size_full()
+                                                            .object_fit(ObjectFit::Contain)
+                                                    })),
+                                            )
+                                            .child(source.label(index)),
+                                    );
+                                }
+                                let target = rows.as_ref().map_or(index, |rows| rows[index]);
+                                let chapter = source.outline().map(|o| &o.chapters[target]);
+                                let group = chapter.is_some_and(|c| {
+                                    source
+                                        .outline()
+                                        .unwrap()
+                                        .chapters
+                                        .get(target + 1)
+                                        .is_some_and(|next| next.depth > c.depth)
+                                });
+                                let folded = reader.tabs[reader.active_tab]
+                                    .sidebar
+                                    .folded
+                                    .contains(&target);
+                                let indent = chapter.map_or(0., |c| c.depth.min(4) as f32 * 10.);
+                                let label = chapter
+                                    .map_or_else(|| source.label(index), |c| c.title.clone());
                                 let full_label = label.clone();
                                 div()
-                                    .h(px(if pdf { 36. } else { 44. }))
+                                    .h(colors.ui_px(if pages_only { 36. } else { 44. }))
                                     .px_2()
                                     .py(px(2.))
                                     .child(
@@ -751,42 +973,83 @@ impl Reader {
                                             .items_center()
                                             .gap_2()
                                             .h_full()
-                                            .px_3()
+                                            .pl(px(12. + indent))
+                                            .pr_3()
                                             .rounded_md()
                                             .when(active, |row| {
-                                                row.bg(rgb(colors.active))
-                                                    .text_color(rgb(colors.accent))
+                                                row.bg(rgb(colors.chapter))
+                                                    .text_color(rgb(colors.chapter_text))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                             })
-                                            .when(!active && !loading, |row| {
-                                                row.cursor_pointer()
-                                                    .hover(move |style| style.bg(rgb(colors.hover)))
-                                                    .on_click(cx.listener(
-                                                        move |reader, _, window, cx| {
-                                                            reader.go_to(index, window, cx);
-                                                        },
+                                            .when(
+                                                (!active || chapter.is_some()) && !loading,
+                                                |row| {
+                                                    row.cursor_pointer()
+                                                        .hover(move |style| {
+                                                            style.bg(rgb(colors.hover))
+                                                        })
+                                                        .on_click(cx.listener(
+                                                            move |reader, _, window, cx| {
+                                                                reader.go_to_contents(
+                                                                    target, window, cx,
+                                                                );
+                                                            },
+                                                        ))
+                                                },
+                                            )
+                                            .children(group.then(|| {
+                                                div()
+                                                    .id(("fold", target))
+                                                    .size(px(16.))
+                                                    .flex_none()
+                                                    .cursor_pointer()
+                                                    .on_click(cx.listener(move |r, _, _, cx| {
+                                                        cx.stop_propagation();
+                                                        r.fold(target, cx);
+                                                    }))
+                                                    .child(icon(
+                                                        if folded { "right" } else { "down" },
+                                                        15.,
+                                                        colors.muted,
                                                     ))
-                                            })
-                                            .children((!pdf).then(|| {
+                                            }))
+                                            .children((!source.is_pdf()).then(|| {
                                                 div()
                                                     .w(px(20.))
                                                     .flex_none()
-                                                    .text_size(px(11.))
+                                                    .text_size(colors.ui_px(11.))
                                                     .text_color(rgb(colors.muted))
                                                     .child((index + 1).to_string())
                                             }))
-                                            .child(if pdf {
+                                            .child(if pages_only {
                                                 div().truncate().child(label).into_any_element()
                                             } else {
                                                 // Outer padding, row padding, number and gap.
                                                 chapter_label(
                                                     label,
-                                                    width - 16. - 24. - 20. - 8.,
+                                                    width
+                                                        - 16.
+                                                        - 24.
+                                                        - if chapter.is_some() {
+                                                            36. + indent
+                                                                + if group { 24. } else { 0. }
+                                                        } else {
+                                                            28.
+                                                        },
                                                     active,
+                                                    reader.settings.interface_font.clone(),
+                                                    colors,
                                                     cx,
                                                 )
                                                 .into_any_element()
-                                            }),
+                                            })
+                                            .children(chapter.map(|c| {
+                                                div()
+                                                    .flex_none()
+                                                    .text_size(colors.ui_px(11.))
+                                                    .text_color(rgb(colors.muted))
+                                                    .child((c.page + 1).to_string())
+                                            })),
                                     )
                             })
                             .collect::<Vec<_>>()
@@ -810,101 +1073,62 @@ impl Reader {
         let selection = self.selection.filter(|_| self.active_tab == tab);
         let scale = f32::from(book.zoom) / 100.;
         let pdf = book.source.is_pdf();
-        let content = match &book.displayed.content {
-            Ok(Content::Epub(blocks)) => {
-                let column = width - (width * 0.13).clamp(36., 152.);
+        let content =
+            if let crate::Source::Pdf { pages, .. } = book.source.as_ref() {
                 div()
-                    .w(px(column))
-                    .flex()
-                    .flex_col()
-                    .gap(px(16.))
-                    .pt(px(40.))
-                    .pb(px(82.))
-                    .font_family("Georgia")
-                    .children(blocks.iter().enumerate().map(|(index, block)| {
-                        render_block(
-                            block,
-                            Location(index, 0),
-                            column,
+                    .relative()
+                    .flex_none()
+                    .w(px(book.pdf_width.max(width)))
+                    .h(px(pages.top(pages.len(), book.pdf_width)))
+                    .children(std::iter::once(&book.displayed).chain(&book.cache).map(
+                        |displayed| {
+                            render_pdf_page(book, displayed, pages, selection, geometry, colors)
+                        },
+                    ))
+                    .into_any_element()
+            } else {
+                match &book.displayed.content {
+                    Ok(Content::Epub(blocks)) => {
+                        geometry.marks = book.marks(&book.displayed);
+                        let style = BookStyle {
                             scale,
                             colors,
-                            selection,
-                            geometry,
-                        )
-                    }))
-                    .into_any_element()
-            }
-            Ok(Content::Pdf(page)) => {
-                let picture = &page.picture;
-                let page_width = width * scale;
-                let mut fills = Vec::new();
-                if let Some(text) = &page.text {
-                    for mark in &geometry.marks {
-                        let range = mark.range(0, text.content.len());
-                        fills.extend(
-                            text.selection_rectangles(range, picture.width, picture.height)
-                                .into_iter()
-                                .map(|rect| (rect, 0xe4b02e66)),
-                        );
-                    }
-                }
-                let geometry = geometry.pdf.clone();
-                let rectangles = page
-                    .text
-                    .as_ref()
-                    .zip(selection)
-                    .map(|(text, selection)| {
-                        let range = selection.range(0, text.content.len());
-                        text.selection_rectangles(range, picture.width, picture.height)
-                    })
-                    .unwrap_or_default();
-                fills.extend(rectangles.into_iter().map(|rect| (rect, 0x72b59c70)));
-                let selection_overlay = canvas(
-                    move |bounds, _, _| geometry.set(Some(bounds)),
-                    move |bounds, (), window, _| {
-                        for ([x, y, right, bottom], color) in fills {
-                            let origin = bounds.origin
-                                + point(bounds.size.width * x, bounds.size.height * y);
-                            let extent = size(
-                                bounds.size.width * (right - x),
-                                bounds.size.height * (bottom - y),
-                            );
-                            window.paint_quad(fill(Bounds::new(origin, extent), rgba(color)));
-                        }
-                    },
-                )
-                .absolute()
-                .inset_0();
-                div()
-                    .w(px(page_width))
-                    .min_w_full()
-                    .py(px(12.))
-                    .flex()
-                    .flex_none()
-                    .justify_center()
-                    .child(
+                            settings: &self.settings,
+                        };
+                        let column = width - (width * 0.13).clamp(36., 152.);
                         div()
-                            .relative()
-                            .flex_none()
-                            .shadow_md()
-                            .bg(rgb(0xffffff))
-                            .when(page.text.is_some(), |el| el.cursor(CursorStyle::IBeam))
-                            .child(picture_element(picture, page_width))
-                            .child(selection_overlay),
-                    )
-                    .into_any_element()
-            }
-            Err(error) => div()
-                .w_full()
-                .h_full()
-                .flex()
-                .justify_center()
-                .items_center()
-                .px_8()
-                .text_color(rgb(colors.muted))
-                .child(error.to_string())
-                .into_any_element(),
-        };
+                            .w(px(column))
+                            .flex()
+                            .flex_col()
+                            .gap(px(16.))
+                            .pt(px(40.))
+                            .pb(px(82.))
+                            .font_family(self.settings.book_font.clone())
+                            .children(blocks.iter().enumerate().map(|(index, block)| {
+                                render_block(
+                                    block,
+                                    Location(index, 0),
+                                    column,
+                                    &style,
+                                    selection,
+                                    geometry,
+                                )
+                            }))
+                            .into_any_element()
+                    }
+                    Ok(Content::Pdf(_)) => unreachable!(),
+                    Err(error) => div()
+                        .w_full()
+                        .h_full()
+                        .flex()
+                        .justify_center()
+                        .items_center()
+                        .px_8()
+                        .text_color(rgb(colors.muted))
+                        .child(error.to_string())
+                        .into_any_element(),
+                }
+            };
         div()
             .id(("reading-scroll", tab))
             .flex_1()
@@ -932,22 +1156,28 @@ impl Reader {
                         reader.select_tab(tab, window, cx);
                     }
                     reader.focus.focus(window);
+                    if pdf && !event.modifiers.control && !event.modifiers.shift {
+                        if let Some(link) = reader.tabs[tab].link_at(event.position) {
+                            reader.jump_pdf(link.page, link.offset, window, cx);
+                            return;
+                        }
+                        let double = event.click_count == 2;
+                        reader.pdf_click(tab, event.position, double, cx);
+                        if double {
+                            return;
+                        }
+                    }
                     let book = &reader.tabs[tab];
-                    let image = if event.click_count == 2
-                        && let Ok(Content::Pdf(page)) = &book.displayed.content
-                    {
-                        Some(&page.picture)
-                    } else {
-                        book.geometry
-                            .pictures
-                            .iter()
-                            .find(|(_, bounds)| {
-                                bounds.get().is_some_and(|b| b.contains(&event.position))
-                            })
-                            .map(|(pic, _)| pic)
-                    };
+                    let image = book
+                        .geometry
+                        .pictures
+                        .iter()
+                        .find(|(_, bounds)| {
+                            bounds.get().is_some_and(|b| b.contains(&event.position))
+                        })
+                        .map(|(pic, _)| pic);
                     if let Some(pic) = image {
-                        reader.diagram = Some((pic.clone(), if pdf { 200 } else { 100 }));
+                        reader.diagram = Some((pic.clone(), 100));
                         reader.clear_selection();
                         cx.notify();
                         return;
@@ -960,11 +1190,18 @@ impl Reader {
                 }),
             )
             .when(pdf, |el| el.bg(rgb(colors.canvas)))
+            .when(!pdf, |el| {
+                el.bg(rgb(colors.epub)).text_color(rgb(colors.body))
+            })
             .child(
                 div()
                     .flex()
                     .min_w_full()
                     .min_h_full()
+                    // Handle the edge before the parent applies its scroll delta.
+                    .on_scroll_wheel(cx.listener(move |reader, event, window, cx| {
+                        reader.wheel_reading(tab, event, window, cx);
+                    }))
                     .when(!pdf, |el| el.justify_center())
                     .child(content),
             )
@@ -989,7 +1226,8 @@ impl Reader {
                     .border_1()
                     .border_color(rgb(colors.border))
                     .rounded_lg()
-                    .bg(rgb(colors.paper))
+                    .bg(rgb(colors.dialog))
+                    .text_color(rgb(colors.dialog_text))
                     .shadow_lg()
                     .on_mouse_down_out(cx.listener(|reader, _, _, cx| {
                         reader.selection_menu = None;
@@ -1068,7 +1306,7 @@ impl Reader {
             .px_4()
             .border_t_1()
             .border_color(rgb(colors.border))
-            .bg(rgb(colors.paper))
+            .bg(rgb(colors.footer))
             .child(tool(
                 colors,
                 "left",
@@ -1107,7 +1345,7 @@ impl Reader {
                             .w_full()
                             .h(px(4.))
                             .rounded_full()
-                            .bg(rgb(colors.border))
+                            .bg(rgb(colors.track))
                             .child(
                                 canvas(
                                     move |bounds, _, _| track.set(Some(bounds)),
@@ -1121,7 +1359,7 @@ impl Reader {
                                     .rounded_full()
                                     .h_full()
                                     .w(gpui::relative(progress))
-                                    .bg(rgb(colors.accent)),
+                                    .bg(rgb(colors.progress)),
                             )
                             .when(total > 1, |el| {
                                 el.child(
@@ -1132,7 +1370,7 @@ impl Reader {
                                         .top(px(-3.))
                                         .size(px(10.))
                                         .rounded_full()
-                                        .bg(rgb(colors.accent)),
+                                        .bg(rgb(colors.progress)),
                                 )
                             }),
                     ),
@@ -1140,9 +1378,9 @@ impl Reader {
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(12.))
+                    .text_size(colors.ui_px(12.))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(colors.muted))
+                    .text_color(rgb(colors.footer_text))
                     .min_w(px(if total > 99 { 124. } else { 100. }))
                     .text_right()
                     .child(position),
@@ -1161,6 +1399,68 @@ impl Reader {
     }
 }
 
+struct DraggedTab(std::sync::Arc<crate::Source>);
+
+#[derive(Clone)]
+struct TabFace {
+    family: SharedString,
+    colors: Colors,
+    title: SharedString,
+    pdf: bool,
+    active: bool,
+}
+
+impl TabFace {
+    fn element(&self) -> gpui::Div {
+        div()
+            .h(px(33.))
+            .w(px(196.))
+            .max_w_full()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .pl_3()
+            .pr_1()
+            .rounded_lg()
+            .child(icon(
+                if self.pdf { "file" } else { "book" },
+                16.,
+                if self.active {
+                    self.colors.accent
+                } else {
+                    self.colors.tab_inactive
+                },
+            ))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .child(self.title.clone()),
+            )
+    }
+}
+
+impl Render for TabFace {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.element()
+            .font_family(self.family.clone())
+            .bg(rgb(self.colors.tab))
+            .text_color(rgb(self.colors.tab_text))
+            .text_size(self.colors.ui_px(13.))
+            .shadow_md()
+            .child(
+                div()
+                    .size(px(23.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon("close", 13., self.colors.tab_inactive)),
+            )
+    }
+}
+
 struct Hint(Colors, SharedString);
 
 impl Render for Hint {
@@ -1173,7 +1473,7 @@ impl Render for Hint {
             .max_w(px(360.))
             .bg(rgb(self.0.ink))
             .text_color(rgb(self.0.paper))
-            .text_size(px(12.))
+            .text_size(self.0.ui_px(12.))
             .child(self.1.clone())
     }
 }
@@ -1249,7 +1549,7 @@ fn welcome_action(
             colors.paper
         }))
         .text_color(rgb(ink))
-        .text_size(px(14.))
+        .text_size(colors.ui_px(14.))
         .font_weight(FontWeight::MEDIUM)
         .when(enabled, |el| {
             el.cursor_pointer()
@@ -1269,7 +1569,7 @@ fn welcome_action(
             el.child(
                 div()
                     .ml_2()
-                    .text_size(px(12.))
+                    .text_size(colors.ui_px(12.))
                     .opacity(0.75)
                     .child(shortcut),
             )
@@ -1305,8 +1605,114 @@ pub(crate) fn button(
                 .hover(move |style| style.bg(rgb(colors.hover)))
                 .on_click(handler)
         })
-        .when(!enabled, |element| element.text_color(rgb(0x91968e)))
+        .when(!enabled, |element| element.text_color(rgb(colors.disabled)))
         .child(label.into())
+}
+
+fn render_pdf_page(
+    book: &Book,
+    displayed: &crate::Displayed,
+    pages: &crate::pdf::Layout,
+    selection: Option<Selection>,
+    geometry: &mut Geometry,
+    colors: Colors,
+) -> gpui::Div {
+    let top = pages.top(displayed.index, book.pdf_width);
+    let page = match &displayed.content {
+        Ok(Content::Pdf(page)) => page,
+        Err(error) => {
+            return div().absolute().top(px(top)).child(error.to_string());
+        }
+        _ => unreachable!(),
+    };
+    let picture = &page.picture;
+    let trim = book.trim_for(displayed.index);
+    let page_width = book.pdf_width / (1. - trim.removed);
+    let page_height = page_width * picture.height / picture.width;
+    let mut fills = Vec::new();
+    if let Some(text) = &page.text {
+        for mark in &book.marks(displayed) {
+            let range = mark.range(0, text.content.len());
+            fills.extend(
+                text.selection_rectangles(range, picture.width, picture.height)
+                    .into_iter()
+                    .map(|rect| (rect, (colors.highlight << 8) | 0x66)),
+            );
+        }
+    }
+    let geometry = geometry.pdf.entry(displayed.index).or_default().clone();
+    let rectangles = page
+        .text
+        .as_ref()
+        .zip(selection.zip(displayed.index.checked_sub(book.displayed.index)))
+        .map(|(text, (selection, offset))| {
+            let range = selection.range(offset, text.content.len());
+            text.selection_rectangles(range, picture.width, picture.height)
+        })
+        .unwrap_or_default();
+    fills.extend(
+        rectangles
+            .into_iter()
+            .map(|rect| (rect, (colors.pdf_selection << 8) | 0x70)),
+    );
+    let selection_overlay = canvas(
+        move |bounds, _, _| geometry.set(Some(bounds)),
+        move |bounds, (), window, _| {
+            for ([x, y, right, bottom], color) in fills {
+                let origin = bounds.origin + point(bounds.size.width * x, bounds.size.height * y);
+                let extent = size(
+                    bounds.size.width * (right - x),
+                    bounds.size.height * (bottom - y),
+                );
+                window.paint_quad(fill(Bounds::new(origin, extent), rgba(color)));
+            }
+        },
+    )
+    .absolute()
+    .inset_0();
+    div()
+        .absolute()
+        .top(px(top))
+        .w_full()
+        .py(px(12.))
+        .flex()
+        .flex_none()
+        .justify_center()
+        .child(
+            div()
+                .relative()
+                .flex_none()
+                .shadow_md()
+                .bg(rgb(0xffffff))
+                .w(px(book.pdf_width))
+                .h(px(page_height * (1. - trim.removed)))
+                .overflow_hidden()
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(-trim.left * page_width))
+                        .top(px(-trim.top * page_height))
+                        .w(px(page_width))
+                        .h(px(page_height))
+                        .when(page.text.is_some(), |el| el.cursor(CursorStyle::IBeam))
+                        .child(picture_element(picture, page_width))
+                        .child(selection_overlay)
+                        .children(page.links.iter().enumerate().map(|(i, link)| {
+                            let [l, t, r, b] = link.rect;
+                            let label = format!("Go to page {}", link.page + 1);
+                            div()
+                                .id(("pdf-link", i))
+                                .absolute()
+                                .left(gpui::relative(l))
+                                .top(gpui::relative(t))
+                                .w(gpui::relative(r - l))
+                                .h(gpui::relative(b - t))
+                                .cursor_pointer()
+                                .hover(move |style| style.bg(rgba((colors.pdf_link << 8) | 0x32)))
+                                .tooltip(move |_, cx| hint(colors, label.clone().into(), cx))
+                        })),
+                ),
+        )
 }
 
 fn picture_element(picture: &Picture, width: f32) -> impl IntoElement {
@@ -1317,15 +1723,23 @@ fn picture_element(picture: &Picture, width: f32) -> impl IntoElement {
         .object_fit(ObjectFit::Contain)
 }
 
+struct BookStyle<'a> {
+    scale: f32,
+    colors: Colors,
+    settings: &'a crate::settings::Settings,
+}
+
 fn render_block(
     block: &Block,
     Location(index, base): Location,
     column: f32,
-    scale: f32,
-    colors: Colors,
+    style: &BookStyle<'_>,
     selection: Option<Selection>,
     geometry: &mut Geometry,
 ) -> AnyElement {
+    let scale = style.scale;
+    let colors = style.colors;
+    let book_size = f32::from(style.settings.book_font_size) * scale;
     match block {
         Block::Text {
             kind,
@@ -1335,13 +1749,19 @@ fn render_block(
             line_numbers,
         } => {
             let font_size = match *kind {
-                TextKind::Heading(1) => 38.,
-                TextKind::Heading(2) => 30.,
-                TextKind::Heading(_) => 24.,
-                TextKind::Preformatted => 15.,
-                TextKind::Caption => 15.,
-                _ => 19.,
-            } * scale;
+                TextKind::Heading(1) => book_size * 2.,
+                TextKind::Heading(2) => book_size * 30. / 19.,
+                TextKind::Heading(_) => book_size * 24. / 19.,
+                TextKind::Preformatted => f32::from(style.settings.code_font_size) * scale,
+                TextKind::Caption => book_size * 15. / 19.,
+                _ => book_size,
+            };
+            let spacing = match *kind {
+                TextKind::Heading(_) => 1.18,
+                TextKind::Caption => 1.4,
+                TextKind::Preformatted => 1.6,
+                _ => style.settings.book_line_spacing,
+            };
             let range = selection.map_or(0..0, |selection| {
                 let range = selection.range(index, base + text.len());
                 range.start.saturating_sub(base)..range.end.saturating_sub(base)
@@ -1363,34 +1783,34 @@ fn render_block(
             let body = div()
                 .w_full()
                 .text_size(px(font_size))
-                .line_height(px(font_size * 1.6))
+                .line_height(px(font_size * spacing))
                 .when(matches!(kind, TextKind::Heading(_)), |el| {
-                    el.mt_3()
+                    el.text_color(rgb(colors.heading))
+                        .mt_3()
                         .mb_1()
                         .font_weight(FontWeight::BOLD)
-                        .line_height(px(font_size * 1.18))
                 })
                 .when(*kind == TextKind::Caption, |el| {
-                    el.font_family(".AppleSystemUIFont")
-                        .text_color(rgb(colors.muted))
-                        .line_height(px(font_size * 1.4))
+                    el.font_family(style.settings.interface_font.clone())
+                        .text_color(rgb(colors.caption))
                 })
                 .when(*kind == TextKind::Quote, |el| {
                     el.pl_4()
                         .border_l_2()
                         .border_color(rgb(colors.accent))
                         .italic()
-                        .text_color(rgb(colors.muted))
+                        .text_color(rgb(colors.quote))
                 });
             let body = if *kind == TextKind::Preformatted {
                 let code = text.clone();
                 body.id(("code-block", index))
-                    .font_family("Menlo")
+                    .font_family(style.settings.code_font.clone())
                     .p_4()
                     .border_1()
                     .border_color(rgb(colors.border))
                     .rounded_lg()
-                    .bg(rgb(colors.panel))
+                    .bg(rgb(colors.code))
+                    .text_color(rgb(colors.code_text))
                     .flex()
                     .items_start()
                     .gap_3()
@@ -1429,8 +1849,8 @@ fn render_block(
                                     },
                                 )
                                 .h(px(24.))
-                                .font_family(".AppleSystemUIFont")
-                                .text_size(px(12.))
+                                .font_family(style.settings.interface_font.clone())
+                                .text_size(colors.ui_px(12.))
                                 .text_color(rgb(colors.accent))
                                 .bg(rgb(colors.paper)),
                             ),
@@ -1441,10 +1861,10 @@ fn render_block(
                     .child(styled)
                     .into_any_element()
             };
-            with_list_marker(body, list.as_ref(), column, font_size)
+            with_list_marker(body, list.as_ref(), column, font_size, spacing)
         }
         Block::Picture(picture, list) => {
-            let font_size = 19. * scale;
+            let font_size = book_size;
             let available = list.as_ref().map_or(column, |list| {
                 let (indent, marker) = list_dimensions(list, column, font_size);
                 column - indent - marker
@@ -1465,10 +1885,16 @@ fn render_block(
                             .inset_0(),
                     ),
             );
-            with_list_marker(body, list.as_ref(), column, font_size)
+            with_list_marker(
+                body,
+                list.as_ref(),
+                column,
+                font_size,
+                style.settings.book_line_spacing,
+            )
         }
         Block::Table(table, list) => {
-            let font_size = 19. * scale;
+            let font_size = book_size;
             let available = list.as_ref().map_or(column, |list| {
                 let (indent, marker) = list_dimensions(list, column, font_size);
                 column - indent - marker
@@ -1479,7 +1905,7 @@ fn render_block(
                 .grid()
                 .grid_cols(table.columns)
                 .w(px(width))
-                .font_family(".AppleSystemUIFont")
+                .font_family(style.settings.interface_font.clone())
                 .border_t_1()
                 .border_l_1()
                 .border_color(rgb(colors.border))
@@ -1502,17 +1928,17 @@ fn render_block(
                         .border_b_1()
                         .border_r_1()
                         .border_color(rgb(colors.border))
-                        .bg(rgb(colors.paper))
+                        .bg(rgb(colors.epub))
                         .when(cell.header, |el| {
-                            el.bg(rgb(colors.panel)).font_weight(FontWeight::SEMIBOLD)
+                            el.bg(rgb(colors.table_header))
+                                .font_weight(FontWeight::SEMIBOLD)
                         })
                         .children(cell.blocks.iter().map(|child| {
                             let element = render_block(
                                 child,
                                 Location(index, offset),
                                 inner,
-                                scale,
-                                colors,
+                                style,
                                 selection,
                                 geometry,
                             );
@@ -1527,7 +1953,13 @@ fn render_block(
                 .w_full()
                 .overflow_x_scroll()
                 .child(grid);
-            with_list_marker(body, list.as_ref(), column, font_size)
+            with_list_marker(
+                body,
+                list.as_ref(),
+                column,
+                font_size,
+                style.settings.book_line_spacing,
+            )
         }
         Block::Rule => div()
             .w(px(75.))
@@ -1550,6 +1982,7 @@ fn with_list_marker(
     list: Option<&ListPlacement>,
     column: f32,
     font_size: f32,
+    spacing: f32,
 ) -> AnyElement {
     let Some(list) = list else {
         return body.into_any_element();
@@ -1567,7 +2000,7 @@ fn with_list_marker(
                 .pr(px(6.))
                 .text_right()
                 .text_size(px(font_size))
-                .line_height(px(font_size * 1.6))
+                .line_height(px(font_size * spacing))
                 .children(list.marker.clone()),
         )
         .child(div().flex_1().min_w_0().child(body))
@@ -1576,6 +2009,10 @@ fn with_list_marker(
 
 impl Reader {
     fn study_bar(&self, book: &Book, c: Colors, cx: &mut Context<Self>) -> impl IntoElement {
+        let c = Colors {
+            ink: c.study_text,
+            ..c
+        };
         let saved = book.notebook.as_ref().map_or(0, |n| n.entries.len());
         let bookmark = book.notebook.as_ref().is_ok_and(|n| {
             n.entries.iter().any(|e| {
@@ -1584,6 +2021,8 @@ impl Reader {
         });
         div()
             .id("study-bar")
+            .bg(rgb(c.study_bar))
+            .text_color(rgb(c.study_text))
             .flex()
             .flex_none()
             .h(px(39.))
@@ -1592,7 +2031,7 @@ impl Reader {
             .px_3()
             .border_b_1()
             .border_color(rgb(c.border))
-            .text_size(px(12.))
+            .text_size(c.ui_px(12.))
             .child(tool(
                 c,
                 "left",
@@ -1618,6 +2057,24 @@ impl Reader {
                     .flex_1()
                     .child(book.source.label(book.displayed.index)),
             )
+            .when(book.source.is_pdf(), |el| {
+                el.child(tool(
+                    c,
+                    "trim",
+                    format!("Trim PDF margins   {}", self.settings.shortcut("trim")),
+                    true,
+                    book.trim,
+                    cx.listener(|r, _, _, cx| r.toggle_trim(cx)),
+                ))
+            })
+            .child(tool(
+                c,
+                "focus-mode",
+                format!("Focus mode   {}", self.settings.shortcut("focus-mode")),
+                true,
+                false,
+                cx.listener(|r, _, w, cx| r.toggle_focus(w, cx)),
+            ))
             .child(button(
                 c,
                 "find",

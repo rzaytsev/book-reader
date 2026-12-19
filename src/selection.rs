@@ -18,6 +18,20 @@ pub struct Selection {
 }
 
 impl Selection {
+    // PDF block numbers are page offsets from the first selected page.
+    // Single-page selections keep the existing notebook representation.
+    pub fn pdf_part(self, page: usize, len: usize) -> Option<Self> {
+        let range = self.range(page, len);
+        (!range.is_empty()).then_some(Self {
+            anchor: Location(0, range.start),
+            end: Location(0, range.end),
+        })
+    }
+
+    pub fn last_block(self) -> usize {
+        self.anchor.0.max(self.end.0)
+    }
+
     pub fn valid_for(self, content: &Content) -> bool {
         [self.anchor, self.end]
             .into_iter()
@@ -101,13 +115,14 @@ pub struct Geometry {
     pub marks: Vec<Selection>,
     pub pictures: Vec<(crate::document::Picture, MeasuredBounds)>,
     pub text: Vec<(Location, TextLayout)>,
-    pub pdf: MeasuredBounds,
+    pub pdf: std::collections::BTreeMap<usize, MeasuredBounds>,
     pub track: MeasuredBounds,
 }
 
 impl Geometry {
     pub fn location(
         &self,
+        index: usize,
         content: &Content,
         point: Point<Pixels>,
         dragging: bool,
@@ -141,17 +156,18 @@ impl Geometry {
                     text.floor_char_boundary((offset + local.min(layout.len())).min(text.len()));
                 Some(Location(*index, byte))
             }
-            Content::Pdf(page) => self.pdf_location(page.text.as_ref()?, point, dragging),
+            Content::Pdf(page) => self.pdf_location(index, page.text.as_ref()?, point, dragging),
         }
     }
 
-    fn pdf_location(
+    pub fn pdf_location(
         &self,
+        index: usize,
         text: &pdf::Text,
         point: Point<Pixels>,
         dragging: bool,
     ) -> Option<Location> {
-        let bounds = self.pdf.get()?;
+        let bounds = self.pdf.get(&index)?.get()?;
         if !dragging && !bounds.contains(&point) {
             return None;
         }
@@ -219,17 +235,33 @@ pub fn highlights(
                 HighlightStyle {
                     font_weight: style.bold.then_some(FontWeight::BOLD),
                     font_style: style.italic.then_some(FontStyle::Italic),
-                    color: style.code.then(|| rgb(colors.accent).into()),
+                    color: style.code.then(|| rgb(colors.inline_code).into()),
                     background_color: if selected {
                         Some(rgb(colors.selection).into())
                     } else if saved {
-                        Some(gpui::rgba(0xe4b02e66).into())
+                        Some(gpui::rgba((colors.highlight << 8) | 0x66).into())
                     } else {
-                        style.code.then(|| rgb(colors.panel).into())
+                        style.code.then(|| rgb(colors.code).into())
                     },
                     ..Default::default()
                 },
             ))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod pdf_tests {
+    use super::*;
+    #[test]
+    fn splits_forward_and_backward_across_utf8_pages() {
+        let a = Location(0, 2);
+        let b = Location(1, 4);
+        for (anchor, end) in [(a, b), (b, a)] {
+            let s = Selection { anchor, end };
+            assert_eq!(&"éabc"[s.pdf_part(0, 5).unwrap().range(0, 5)], "abc");
+            assert_eq!(&"📖yz"[s.pdf_part(1, 6).unwrap().range(0, 6)], "📖");
+            assert!(s.pdf_part(2, 7).is_none());
+        }
+    }
 }

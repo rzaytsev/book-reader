@@ -112,7 +112,12 @@ impl Picture {
 
 pub enum Source {
     Epub(Box<Epub>),
-    Pdf { path: PathBuf, pages: usize },
+    Pdf {
+        path: PathBuf,
+        pages: pdf::Layout,
+        outline: std::sync::OnceLock<pdf::Outline>,
+        ocr: Arc<pdf::Recognition>,
+    },
 }
 
 impl Source {
@@ -133,10 +138,19 @@ impl Source {
                 ))
             }
             Some(ext) if ext.eq_ignore_ascii_case("pdf") => {
-                let pages = pdf::page_count(path)?;
+                let pages = pdf::layout(path)?;
                 Ok((
                     Self::Pdf {
                         path: path.into(),
+                        outline: {
+                            let embedded = pdf::outline(path, pages.len());
+                            if embedded.chapters.is_empty() {
+                                Default::default()
+                            } else {
+                                embedded.into()
+                            }
+                        },
+                        ocr: Arc::default(),
                         pages,
                     },
                     file_name.into_owned().into(),
@@ -150,7 +164,14 @@ impl Source {
     pub fn len(&self) -> usize {
         match self {
             Self::Epub(book) => book.len(),
-            Self::Pdf { pages, .. } => *pages,
+            Self::Pdf { pages, .. } => pages.len(),
+        }
+    }
+
+    pub fn outline(&self) -> Option<&pdf::Outline> {
+        match self {
+            Self::Pdf { outline, .. } => outline.get().filter(|o| !o.chapters.is_empty()),
+            _ => None,
         }
     }
 
@@ -168,7 +189,7 @@ impl Source {
     pub fn load(&self, index: usize) -> Result<Content> {
         match self {
             Self::Epub(book) => book.load(index).map(Content::Epub),
-            Self::Pdf { path, .. } => pdf::render(path, index).map(Content::Pdf),
+            Self::Pdf { path, ocr, .. } => pdf::render(path, index, ocr).map(Content::Pdf),
         }
     }
 }

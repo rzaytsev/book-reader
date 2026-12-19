@@ -5,6 +5,8 @@ mod icons;
 mod library;
 mod notebook;
 mod pdf;
+mod pdf_sidebar;
+mod pdf_view;
 mod preferences;
 mod search;
 mod selection;
@@ -15,7 +17,11 @@ mod study;
 mod translation;
 mod view;
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use anyhow::Result;
 use document::{Content, Source};
@@ -43,6 +49,8 @@ actions!(
         Previous,
         Next,
         ToggleContents,
+        ToggleFocus,
+        ToggleTrim,
         ZoomIn,
         ZoomOut,
         ResetZoom,
@@ -104,11 +112,21 @@ struct Book {
     title: SharedString,
     subtitle: SharedString,
     displayed: Displayed,
-    previous: Option<Displayed>,
+    cache: Vec<Displayed>,
+    pending: std::collections::HashMap<(usize, u32), Task<()>>,
+    last_pdf_y: f32,
+    pdf_frame: Option<Instant>,
+    pdf_forward: bool,
+    pdf_width: f32,
+    trim: bool,
     scroll: ScrollHandle,
     contents_scroll: UniformListScrollHandle,
+    contents_row: Option<usize>,
+    sidebar: pdf_sidebar::Sidebar,
     zoom: u16,
     loading: bool,
+    land_at_bottom: bool,
+    wheel_turn: Option<Instant>,
     position_save: Option<Task<()>>,
     last_saved: Option<Position>,
     geometry: Geometry,
@@ -143,7 +161,11 @@ impl Loaded {
         if position.index >= source.len() {
             position = Position::default();
         }
-        let content = source.load(position.index);
+        let content = if source.is_pdf() {
+            pdf::raster(&path, position.index, 1536).map(Content::Pdf)
+        } else {
+            source.load(position.index)
+        };
         let notebook = Notebook::open(root, &path);
         Ok(Self {
             path,
@@ -171,7 +193,7 @@ impl Loaded {
             fit_pdf,
         } = self;
         let contents_scroll = UniformListScrollHandle::new();
-        contents_scroll.scroll_to_item(position.index, ScrollStrategy::Center);
+
         let saved_zoom = position.zoom.clamp(MIN_ZOOM, MAX_ZOOM);
         let zoom = if fit_pdf && source.is_pdf() {
             100
@@ -200,13 +222,23 @@ impl Loaded {
             subtitle,
             scroll,
             contents_scroll,
+            contents_row: None,
+            sidebar: Default::default(),
             displayed: Displayed {
                 index: position.index,
                 content,
             },
-            previous: None,
+            cache: vec![],
+            pending: Default::default(),
+            last_pdf_y: 0.,
+            pdf_frame: None,
+            pdf_forward: true,
+            pdf_width: 0.,
+            trim: false,
             zoom,
             loading: false,
+            land_at_bottom: false,
+            wheel_turn: None,
             position_save: None,
             last_saved: Some(position),
         }
@@ -214,12 +246,34 @@ impl Loaded {
 }
 
 impl Book {
+    fn sync_contents(&mut self) {
+        let page = self.displayed.index;
+        let row = match self.source.outline() {
+            Some(outline) if !self.sidebar.previews => {
+                let current = outline.current(page, self.original_pdf_y(), self.pdf_width);
+                let rows = self.sidebar.rows.get_or_insert_with(|| {
+                    Arc::new(pdf_sidebar::visible_rows(
+                        outline.chapters.iter().map(|c| c.depth),
+                        &self.sidebar.folded,
+                    ))
+                });
+                current.and_then(|i| rows.partition_point(|&row| row <= i).checked_sub(1))
+            }
+            _ => Some(page),
+        };
+        if row != self.contents_row {
+            self.contents_row = row;
+            self.contents_scroll
+                .scroll_to_item(row.unwrap_or(0), ScrollStrategy::Center);
+        }
+    }
+
     fn position(&self) -> Position {
         let offset = self.scroll.offset();
         Position {
             index: self.displayed.index,
             x: f32::from(offset.x),
-            y: f32::from(offset.y),
+            y: -self.original_pdf_y(),
             zoom: self.zoom,
         }
     }
@@ -237,14 +291,15 @@ impl Book {
         }
     }
 
-    fn release(self, window: &mut Window, cx: &mut App) {
+    fn release(mut self, window: &mut Window, cx: &mut App) {
         if let Source::Epub(epub) = self.source.as_ref()
             && let Some(cover) = &epub.cover
         {
             cx.drop_image(cover.image.clone(), Some(window));
         }
+        self.sidebar.clear_images(window, cx);
         self.displayed.release(window, cx);
-        if let Some(page) = self.previous {
+        for page in self.cache {
             page.release(window, cx);
         }
     }
@@ -293,6 +348,18 @@ fn seek_index(fraction: f32, total: usize) -> usize {
     (fraction.clamp(0., 1.) * total.saturating_sub(1) as f32).round() as usize
 }
 
+fn moved_index(index: usize, from: usize, to: usize) -> usize {
+    if index == from {
+        to
+    } else if from < index && index <= to {
+        index - 1
+    } else if to <= index && index < from {
+        index + 1
+    } else {
+        index
+    }
+}
+
 struct Reader {
     focus: FocusHandle,
     tabs: Vec<Book>,
@@ -310,6 +377,8 @@ struct Reader {
     connection: Entity<chatgpt::Connection>,
     library: Option<Arc<Vec<BookFile>>>,
     split: Option<[usize; 2]>,
+    contents_overlay: bool,
+    focus_mode: bool,
     diagram: Option<(document::Picture, u16)>,
     selection: Option<Selection>,
     selecting: bool,
@@ -317,6 +386,8 @@ struct Reader {
     seeking: Option<usize>,
     resizing: Option<(Pixels, f32)>,
     opening: bool,
+    pending_books: std::collections::VecDeque<PathBuf>,
+    open_error: Option<SharedString>,
     picking: bool,
     error: Option<SharedString>,
 }
@@ -371,6 +442,8 @@ impl Reader {
             connection,
             library: None,
             split: None,
+            contents_overlay: false,
+            focus_mode: false,
             diagram: None,
             selection: None,
             selecting: false,
@@ -378,6 +451,8 @@ impl Reader {
             seeking: None,
             resizing: None,
             opening: false,
+            pending_books: Default::default(),
+            open_error: None,
             picking: false,
             error: None,
         }
@@ -394,7 +469,7 @@ impl Reader {
         let reply = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
-            multiple: false,
+            multiple: true,
             prompt: Some("Open Book".into()),
         });
         cx.spawn_in(window, async move |reader, cx| {
@@ -405,9 +480,7 @@ impl Reader {
                     reader.focus.focus(window);
                     match paths {
                         Ok(Ok(Some(paths))) => {
-                            if let Some(path) = paths.into_iter().next() {
-                                reader.open(path, window, cx);
-                            }
+                            reader.open_books(paths, window, cx);
                         }
                         Ok(Ok(None)) => {}
                         Ok(Err(_)) | Err(_) => {
@@ -433,7 +506,33 @@ impl Reader {
     }
 
     fn open(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_inner(path, None, window, cx);
+        self.open_books([path], window, cx);
+    }
+
+    fn open_books(
+        &mut self,
+        paths: impl IntoIterator<Item = PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.picking || self.picker.is_some() {
+            return;
+        }
+        self.pending_books.extend(paths);
+        self.open_next(window, cx);
+    }
+
+    fn open_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        while !self.opening {
+            let Some(path) = self.pending_books.pop_front() else {
+                if let Some(error) = self.open_error.take() {
+                    self.error = Some(error);
+                    cx.notify();
+                }
+                break;
+            };
+            self.open_inner(path, None, window, cx);
+        }
     }
 
     fn open_inner(
@@ -479,8 +578,9 @@ impl Reader {
                             reader.tabs.push(book);
                             reader.select_tab(index, window, cx);
                         }
-                        Err(error) => reader.error = Some(error.to_string().into()),
+                        Err(error) => reader.open_error = Some(error.to_string().into()),
                     }
+                    reader.open_next(window, cx);
                     cx.notify();
                 })
                 .ok();
@@ -520,6 +620,19 @@ impl Reader {
         cx.notify();
     }
 
+    fn reorder_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from == to || from.max(to) >= self.tabs.len() {
+            return;
+        }
+        let book = self.tabs.remove(from);
+        self.tabs.insert(to, book);
+        self.active_tab = moved_index(self.active_tab, from, to);
+        self.split = self
+            .split
+            .map(|panes| panes.map(|i| moved_index(i, from, to)));
+        cx.notify();
+    }
+
     fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index >= self.tabs.len() {
             return;
@@ -548,6 +661,7 @@ impl Reader {
             self.tabs_scroll.scroll_to_item(self.active_tab);
         } else {
             self.chat_open = false;
+            self.focus_mode = false;
         }
         self.focus.focus(window);
         cx.notify();
@@ -560,6 +674,40 @@ impl Reader {
         {
             self.go_to(index, window, cx);
         }
+    }
+
+    fn go_to_contents(&mut self, row: usize, window: &Window, cx: &mut Context<Self>) {
+        let Some(book) = self.book() else {
+            return;
+        };
+        let Some(outline) = book.source.outline() else {
+            return self.go_to(row, window, cx);
+        };
+        let Some(chapter) = outline.chapters.get(row) else {
+            return;
+        };
+        self.jump_pdf(chapter.page, chapter.offset, window, cx);
+    }
+
+    fn jump_pdf(&mut self, index: usize, offset: f32, window: &Window, cx: &mut Context<Self>) {
+        let Some(book) = self.book() else {
+            return;
+        };
+        let position = Position {
+            index,
+            y: -offset * book.pdf_width,
+            zoom: book.zoom,
+            ..Default::default()
+        };
+        self.navigate(
+            Place {
+                position,
+                selection: None,
+            },
+            true,
+            window,
+            cx,
+        );
     }
 
     fn go_to(&mut self, index: usize, window: &Window, cx: &mut Context<Self>) {
@@ -594,18 +742,15 @@ impl Reader {
             book.back.push(book.position());
             book.forward.clear();
         }
-        if index == book.displayed.index {
+        let ready = place.selection.is_none()
+            || book
+                .page(index)
+                .is_some_and(|p| !matches!(&p.content,Ok(Content::Pdf(page)) if !page.ready));
+        if index == book.displayed.index && ready {
             self.arrive(self.active_tab, place, cx);
             return;
         }
-        if book
-            .previous
-            .as_ref()
-            .is_some_and(|page| page.index == index)
-        {
-            let mut cached = book.previous.take().expect("checked cached page");
-            std::mem::swap(&mut book.displayed, &mut cached);
-            book.previous = Some(cached);
+        if ready && book.activate_cached(index) {
             self.arrive(self.active_tab, place, cx);
             cx.notify();
             return;
@@ -615,7 +760,15 @@ impl Reader {
         let source = book.source.clone();
         let load = cx.background_spawn({
             let source = source.clone();
-            async move { source.load(index) }
+            async move {
+                if place.selection.is_none()
+                    && let Source::Pdf { path, .. } = source.as_ref()
+                {
+                    pdf::raster(path, index, 1536).map(Content::Pdf)
+                } else {
+                    source.load(index)
+                }
+            }
         });
         cx.spawn_in(window, async move |reader, cx| {
             let content = load.await;
@@ -632,8 +785,16 @@ impl Reader {
                     book.loading = false;
                     let page = Displayed { index, content };
                     let previous = std::mem::replace(&mut book.displayed, page);
-                    if let Some(evicted) = book.previous.replace(previous) {
+                    for evicted in book
+                        .cache
+                        .extract_if(.., |p| !source.is_pdf() || p.index == index)
+                    {
                         evicted.release(window, cx);
+                    }
+                    if previous.index == index {
+                        previous.release(window, cx);
+                    } else {
+                        book.cache.push(previous);
                     }
                     reader.arrive(tab, place, cx);
                     cx.notify();
@@ -644,18 +805,42 @@ impl Reader {
         cx.notify();
     }
 
-    fn toggle_contents(&mut self, cx: &mut Context<Self>) {
+    fn toggle_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.book().is_none() {
+            return;
+        }
+        self.focus_mode = !self.focus_mode;
+        self.contents_overlay = false;
+        self.focus.focus(window);
+        cx.notify();
+    }
+
+    fn toggle_trim(&mut self, cx: &mut Context<Self>) {
+        if let Some(book) = self
+            .tabs
+            .get_mut(self.active_tab)
+            .filter(|b| b.source.is_pdf())
+        {
+            book.set_trim(!book.trim);
+            cx.notify();
+        }
+    }
+
+    fn toggle_contents(&mut self, docked: bool, cx: &mut Context<Self>) {
         if self.tabs.is_empty() {
             return;
         }
-        self.settings.sidebar_visible = !self.settings.sidebar_visible;
-        if self.settings.sidebar_visible
-            && let Some(book) = self.book()
-        {
-            book.contents_scroll
-                .scroll_to_item(book.displayed.index, ScrollStrategy::Center);
+        let visible = if docked {
+            self.settings.sidebar_visible = !self.settings.sidebar_visible;
+            self.save_settings();
+            self.settings.sidebar_visible
+        } else {
+            self.contents_overlay = !self.contents_overlay;
+            self.contents_overlay
+        };
+        if visible {
+            self.tabs[self.active_tab].contents_row = None;
         }
-        self.save_settings();
         cx.notify();
     }
 
@@ -690,13 +875,84 @@ impl Reader {
             px(40.)
         };
         let y = (offset.y + distance * direction).clamp(-book.scroll.max_offset().height, px(0.));
-        if screen && y == offset.y {
-            self.move_by(if direction < 0. { 1 } else { -1 }, window, cx);
+        if y == offset.y && !book.source.is_pdf() {
+            self.scroll_across(self.active_tab, direction < 0., window, cx);
             return;
         }
         book.scroll.set_offset(point(offset.x, y));
         self.queue_position_save(cx);
         cx.notify();
+    }
+
+    fn scroll_across(
+        &mut self,
+        tab: usize,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let book = &self.tabs[tab];
+        if book.loading || self.picker.is_some() || self.diagram.is_some() {
+            return;
+        }
+        let Some(index) = book
+            .displayed
+            .index
+            .checked_add_signed(if forward { 1 } else { -1 })
+            .filter(|&i| i < book.source.len())
+        else {
+            return;
+        };
+        if tab != self.active_tab {
+            self.select_tab(tab, window, cx);
+        }
+        self.tabs[tab].land_at_bottom = !forward;
+        self.go_to(index, window, cx);
+    }
+
+    fn wheel_reading(
+        &mut self,
+        tab: usize,
+        event: &gpui::ScrollWheelEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let book = &mut self.tabs[tab];
+        if book.source.is_pdf() {
+            return;
+        }
+        let delta = event.delta.pixel_delta(window.line_height());
+        if matches!(event.touch_phase, gpui::TouchPhase::Started) {
+            book.wheel_turn = None;
+        }
+        if delta.y == px(0.) || delta.x.abs() > delta.y.abs() {
+            return;
+        }
+        // Ignore momentum after a turn until a new gesture or a pause.
+        if event.delta.precise()
+            && book
+                .wheel_turn
+                .is_some_and(|last| last.elapsed() < Duration::from_millis(180))
+        {
+            book.wheel_turn = Some(Instant::now());
+            cx.stop_propagation();
+            return;
+        }
+        let forward = delta.y < px(0.);
+        let y = book.scroll.offset().y;
+        if book.loading
+            || (if forward {
+                y <= -book.scroll.max_offset().height
+            } else {
+                y >= px(0.)
+            })
+        {
+            cx.stop_propagation();
+            if !book.loading {
+                book.wheel_turn = Some(Instant::now());
+                self.scroll_across(tab, forward, window, cx);
+            }
+        }
     }
 
     fn queue_position_save(&mut self, cx: &mut Context<Self>) {
@@ -796,9 +1052,16 @@ impl Reader {
         extend: bool,
         cx: &mut Context<Self>,
     ) {
+        if (dragging || extend) && self.extend_pdf(point, cx) {
+            return;
+        }
         let location = self.book().and_then(|book| {
-            book.geometry
-                .location(book.displayed.content.as_ref().ok()?, point, dragging)
+            book.geometry.location(
+                book.displayed.index,
+                book.displayed.content.as_ref().ok()?,
+                point,
+                dragging,
+            )
         });
         if let Some(end) = location {
             let anchor = self
@@ -863,6 +1126,10 @@ impl Reader {
 
     fn menu_action(&mut self, action: &MenuAction, window: &mut Window, cx: &mut Context<Self>) {
         if action == &MenuAction::Dismiss {
+            if self.diagram.is_none() && self.selection_menu.is_none() && self.seeking.is_none() {
+                self.focus_mode = false;
+                self.contents_overlay = false;
+            }
             self.diagram = None;
             self.seeking = None;
             self.selection_menu = None;
@@ -880,6 +1147,11 @@ impl Reader {
                 MenuAction::Dismiss => unreachable!(),
             }
         } else {
+            match action {
+                MenuAction::Up => self.scroll_reading(1., false, window, cx),
+                MenuAction::Down => self.scroll_reading(-1., false, window, cx),
+                _ => {}
+            }
             return;
         }
         cx.notify();
@@ -892,15 +1164,20 @@ impl Reader {
         let (Some(selection), Some(book)) = (self.selection, self.book()) else {
             return;
         };
-        let Ok(content) = &book.displayed.content else {
-            return;
-        };
-        let mut text = selection.text(content);
+        let mut text = book.selection_text(selection);
         if text.is_empty() {
             return;
         }
         if !matches!(format, CopyFormat::Plain) {
-            let location = book.location_label(book.displayed.index);
+            let location = if book.source.is_pdf() && selection.last_block() > 0 {
+                format!(
+                    "Pages {}–{}",
+                    book.displayed.index + 1,
+                    book.displayed.index + selection.last_block() + 1
+                )
+            } else {
+                book.location_label(book.displayed.index)
+            };
             text = format_excerpt(format, &text, &book.title, &location);
         }
         cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -963,6 +1240,8 @@ fn set_menus(cx: &mut App) {
                 MenuItem::action("Forward", GoForward),
                 MenuItem::action("Toggle Split View", ToggleSplit),
                 MenuItem::action("Toggle Contents", ToggleContents),
+                MenuItem::action("Focus Mode", ToggleFocus),
+                MenuItem::action("Trim PDF Margins", ToggleTrim),
                 MenuItem::separator(),
                 MenuItem::action("Zoom In", ZoomIn),
                 MenuItem::action("Zoom Out", ZoomOut),
@@ -1002,10 +1281,11 @@ fn show_reader(cx: &mut App, path: Option<PathBuf>) {
     let bounds = Bounds::centered(None, size(px(width.max(620.)), px(height.max(440.))), cx);
     let window = cx.open_window(
         WindowOptions {
+            // Keep tab drags outside the native macOS window drag region.
             titlebar: Some(TitlebarOptions {
                 title: Some("Book Reader".into()),
-                appears_transparent: true,
-                traffic_light_position: Some(point(px(16.), px(18.))),
+                appears_transparent: false,
+                traffic_light_position: None,
             }),
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(620.), px(440.))),
@@ -1031,6 +1311,20 @@ fn show_reader(cx: &mut App, path: Option<PathBuf>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tab_moves_preserve_active_and_split_indices() {
+        for from in 0..5 {
+            for to in 0..5 {
+                let mut tabs = vec![0, 1, 2, 3, 4];
+                let moved = tabs.remove(from);
+                tabs.insert(to, moved);
+                for i in 0..5 {
+                    assert_eq!(tabs[moved_index(i, from, to)], i);
+                }
+            }
+        }
+    }
 
     #[test]
     fn seek_snaps_to_nearest_page_and_clamps_outside_the_track() {

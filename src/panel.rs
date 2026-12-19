@@ -72,7 +72,7 @@ impl Reader {
         self.selection_menu = None;
         self.pointer_released(cx);
         let reader = cx.weak_entity();
-        let colors = self.settings.theme.colors();
+        let colors = self.settings.colors();
         let source = self.book().unwrap().source.clone();
         self.picker = Some(cx.new(|cx: &mut Context<Picker>| {
             let focus = cx.focus_handle();
@@ -388,8 +388,8 @@ impl Picker {
             .shadow_lg()
             .border_1()
             .border_color(rgb(c.border))
-            .bg(rgb(c.paper))
-            .text_color(rgb(c.ink))
+            .bg(rgb(c.dialog))
+            .text_color(rgb(c.dialog_text))
             .child(header);
         if !matches!(self.mode, Mode::Review { .. }) {
             panel = panel.child(self.input(cx));
@@ -401,8 +401,8 @@ impl Picker {
                 .min_h_0()
                 .px_5()
                 .py_4()
-                .text_size(px(16.))
-                .line_height(px(24.))
+                .text_size(c.ui_px(16.))
+                .line_height(c.ui_px(24.))
                 .child(text)
         };
         match &self.mode {
@@ -468,46 +468,47 @@ impl Picker {
                 }
             }
             _ if count > 0 => {
-                panel =
-                    panel.child(
-                        uniform_list(
-                            "study-results",
-                            count,
-                            cx.processor(move |p, range: Range<usize>, _, cx| {
-                                range
-                                    .map(|i| {
-                                        let (label, text) = p.row(p.matches[i], cx);
-                                        div()
-                                            .id(i)
-                                            .w_full()
-                                            .h(px(58.))
-                                            .px_4()
-                                            .py_2()
-                                            .flex()
-                                            .flex_col()
-                                            .justify_center()
-                                            .cursor_pointer()
-                                            .when(i == p.active, |el| el.bg(rgb(c.active)))
-                                            .hover(move |el| el.bg(rgb(c.hover)))
-                                            .child(
-                                                div()
-                                                    .truncate()
-                                                    .text_size(px(11.))
-                                                    .text_color(rgb(c.accent))
-                                                    .child(label),
-                                            )
-                                            .child(div().truncate().text_size(px(14.)).child(text))
-                                            .on_click(cx.listener(move |p, _, w, cx| {
+                panel = panel.child(
+                    uniform_list(
+                        "study-results",
+                        count,
+                        cx.processor(move |p, range: Range<usize>, _, cx| {
+                            range
+                                .map(|i| {
+                                    let (label, text) = p.row(p.matches[i], cx);
+                                    div()
+                                        .id(i)
+                                        .w_full()
+                                        .h(px(58.))
+                                        .px_4()
+                                        .py_2()
+                                        .flex()
+                                        .flex_col()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .when(i == p.active, |el| el.bg(rgb(c.active)))
+                                        .hover(move |el| el.bg(rgb(c.hover)))
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_size(c.ui_px(11.))
+                                                .text_color(rgb(c.accent))
+                                                .child(label),
+                                        )
+                                        .child(div().truncate().text_size(c.ui_px(14.)).child(text))
+                                        .on_click(
+                                            cx.listener(move |p, _, w, cx| {
                                                 p.accept_panel(i, w, cx)
-                                            }))
-                                    })
-                                    .collect()
-                            }),
-                        )
-                        .track_scroll(self.scroll.clone())
-                        .h(px(58. * count.min(6) as f32))
-                        .min_h_0(),
-                    );
+                                            }),
+                                        )
+                                })
+                                .collect()
+                        }),
+                    )
+                    .track_scroll(self.scroll.clone())
+                    .h(px(58. * count.min(6) as f32))
+                    .min_h_0(),
+                );
             }
             _ => {}
         }
@@ -543,7 +544,7 @@ impl Picker {
                 .py_3()
                 .rounded_b_xl()
                 .bg(rgb(c.panel))
-                .text_size(px(12.))
+                .text_size(c.ui_px(12.))
                 .text_color(rgb(if self.message.is_some() {
                     c.error_text
                 } else {
