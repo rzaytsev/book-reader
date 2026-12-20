@@ -1,0 +1,11 @@
+# Who lands on main (spruce verify).
+[[people]]
+name = "Roman Zaytsev"
+email = "r.zaytsev@me.com"
+role = "person"
+
+[[people]]
+name = "CM"
+email = "cm@localhost"
+role = "external_agent"
+on_behalf_of = "r.zaytsev@me.com"
