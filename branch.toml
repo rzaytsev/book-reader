@@ -1,0 +1,8 @@
+format = 1
+name = "cm/r1-02"
+author = "CM"
+created = "2026-12-20T15:58:27Z"
+base = "8449b76d8db7cff3ae313f8cc956c9ce11479eb6"
+status = "open"
+head = "8449b76d8db7cff3ae313f8cc956c9ce11479eb6"
+external_id = "r1#02"
