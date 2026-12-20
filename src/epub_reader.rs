@@ -215,7 +215,7 @@ fn decode(bytes: &[u8]) -> Cow<'_, str> {
     String::from_utf8_lossy(bytes)
 }
 
-fn decode_picture(bytes: &[u8], max_side: u32) -> Option<Picture> {
+pub(crate) fn decode_picture(bytes: &[u8], max_side: u32) -> Option<Picture> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
@@ -233,7 +233,7 @@ fn decode_picture(bytes: &[u8], max_side: u32) -> Option<Picture> {
     Some(Picture::from_rgba(image.into_rgba8()))
 }
 
-fn parse_blocks(html: &str, image: impl FnMut(&str) -> Option<Picture>) -> Vec<Block> {
+pub(crate) fn parse_blocks(html: &str, image: impl FnMut(&str) -> Option<Picture>) -> Vec<Block> {
     let html = Html::parse_document(html);
     let body = Selector::parse("body").expect("valid body selector");
     let body = html

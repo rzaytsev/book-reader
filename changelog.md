@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Book formats
+
+- Open FictionBook 2 files and single-book `.fb2.zip` archives directly. Browse nested sections, search Cyrillic text and view embedded illustrations.
+- Read Markdown with heading navigation, formatted lists, tables and code blocks. Open plain text with literal markup.
+- Open DjVu files with DjVuLibre. Book Reader converts each book to a temporary PDF locally and uses on-device OCR for search.
+- Find the new formats in Library alongside EPUB and PDF files.
+
 ### PDF reading and navigation
 
 - Scroll continuously between pages and drag across visible pages to select text.
@@ -13,7 +20,7 @@
 ### Appearance
 
 - Customize interface and reading colors separately for Light, Sepia and Dark. Reset one color or an entire theme.
-- Choose independent font families and sizes for EPUB prose, code blocks and the interface. Preview line spacing for EPUB prose.
+- Choose independent font families and sizes for reflowable text, code blocks and the interface. Preview line spacing for reflowable text.
 - Save appearance changes in `settings.json`. Existing settings retain the previous typography defaults. PDF pages keep their original fonts and layout.
 
 ### Performance and maintenance

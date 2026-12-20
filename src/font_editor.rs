@@ -310,7 +310,7 @@ impl Preferences {
                                     div()
                                         .text_size(px(12.))
                                         .text_color(rgb(c.muted))
-                                        .child("EPUB only"),
+                                        .child("Reflowable books"),
                                 )
                             }),
                     )

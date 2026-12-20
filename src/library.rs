@@ -54,11 +54,7 @@ pub struct BookFile {
 
 impl BookFile {
     fn from_path(path: PathBuf) -> Option<Self> {
-        let format = match path.extension()?.to_str()? {
-            ext if ext.eq_ignore_ascii_case("epub") => "EPUB",
-            ext if ext.eq_ignore_ascii_case("pdf") => "PDF",
-            _ => return None,
-        };
+        let format = crate::formats::format(&path)?;
         let title = path.file_stem()?.to_string_lossy().into_owned();
         let folder = abbreviated(path.parent()?);
         let search = abbreviated(&path);
@@ -734,7 +730,7 @@ impl Render for Picker {
         let result_text = match (self.scanning, self.matches.len(), self.query.is_empty()) {
             (true, _, _) => "Searching folders…".to_owned(),
             (false, 0, true) if self.history => "No reading history yet.".to_owned(),
-            (false, 0, true) => "No EPUB or PDF files found. Add folders in Settings.".to_owned(),
+            (false, 0, true) => "No supported books found. Add folders in Settings.".to_owned(),
             (false, 0, false) => "No matching files.".to_owned(),
             (false, 1, _) => "1 file".to_owned(),
             (false, count, _) => format!("{count} files"),
@@ -790,7 +786,7 @@ impl Render for Picker {
                                                     },
                                                 ))
                                                 .child(icon(
-                                                    if file.format == "EPUB" {
+                                                    if !matches!(file.format, "PDF" | "DjVu") {
                                                         "book"
                                                     } else {
                                                         "file"

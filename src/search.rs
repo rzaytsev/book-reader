@@ -42,32 +42,38 @@ impl Index {
                     })
                     .collect(),
             ),
-            Source::Epub(book) => {
-                let mut sections = Vec::new();
-                for index in 0..book.len() {
-                    let Ok(blocks) = book.blocks(index, true) else {
-                        continue;
-                    };
-                    let mut text = String::new();
-                    let mut offsets = Vec::new();
-                    for (block, item) in blocks.iter().enumerate() {
-                        if let Some(value) = item.text().filter(|v| !v.is_empty()) {
-                            if !text.is_empty() {
-                                text.push('\n');
-                            }
-                            offsets.push((text.len(), block));
-                            text.push_str(value);
-                        }
-                    }
-                    sections.push(Section {
-                        index,
-                        text,
-                        offsets,
-                    });
-                }
-                Self(sections)
-            }
+            Source::Epub(book) => Self::index_sections(source.len(), |i| book.blocks(i, true)),
+            Source::Text(book) => Self::index_sections(source.len(), |i| book.blocks(i, true)),
         }
+    }
+
+    fn index_sections(
+        count: usize,
+        load: impl Fn(usize) -> anyhow::Result<Vec<crate::document::Block>>,
+    ) -> Self {
+        let mut sections = Vec::new();
+        for index in 0..count {
+            let Ok(blocks) = load(index) else {
+                continue;
+            };
+            let mut text = String::new();
+            let mut offsets = Vec::new();
+            for (block, item) in blocks.iter().enumerate() {
+                if let Some(value) = item.text().filter(|v| !v.is_empty()) {
+                    if !text.is_empty() {
+                        text.push('\n');
+                    }
+                    offsets.push((text.len(), block));
+                    text.push_str(value);
+                }
+            }
+            sections.push(Section {
+                index,
+                text,
+                offsets,
+            });
+        }
+        Self(sections)
     }
 
     pub fn empty(&self) -> bool {

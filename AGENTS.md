@@ -7,7 +7,8 @@ Book Reader is a local macOS app built with Rust 2024 and GPUI. Read [README.md]
 - `src/main.rs` owns the GPUI window, tab state, keyboard actions, asynchronous page loads and position saves.
 - `src/session.rs` saves and restores open tabs, split panes and recent files. Verify window close, Dock reopen and quit separately.
 - `src/view.rs` draws the reader, contents, panes, menus, progress controls and image viewer. `src/icons.rs` supplies assets.
-- `src/document.rs` defines the document model. `src/epub_reader.rs` parses EPUB sections and `src/pdf.rs` uses Core Graphics and PDFKit.
+- `src/document.rs` defines the document model. `src/formats.rs` detects formats, reads FB2 archives and runs DjVuLibre. Keep the original path for notes and positions. Use the source PDF path for rendering, thumbnails and OCR.
+- `src/epub_reader.rs` parses EPUB sections and provides shared block layout. `src/fb2.rs` parses FictionBook XML. `src/text_book.rs` handles Markdown, plain text and shared text sections. `src/pdf.rs` uses Core Graphics and PDFKit.
 - `src/selection.rs` maps layout coordinates to UTF-8 byte offsets. EPUB table cells share one row-major text buffer. Keep code line numbers outside selectable text.
 - `src/library.rs` handles fuzzy file lookup and shared picker input. `src/panel.rs` implements study dialogs. `src/search.rs` builds an in-memory text index.
 - `src/study.rs` handles annotations, jumps and split views. `src/notebook.rs` owns Markdown storage and card scheduling.

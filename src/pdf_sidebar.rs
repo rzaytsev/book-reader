@@ -74,7 +74,10 @@ impl Reader {
                 continue;
             }
             let source = book.source.clone();
-            let path = book.path.clone();
+            let crate::Source::Pdf { path, .. } = source.as_ref() else {
+                return;
+            };
+            let path = path.clone();
             let load = cx.background_spawn(async move {
                 pdf::raster(&path, index, 280).ok().map(|p| p.picture)
             });

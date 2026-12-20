@@ -1,6 +1,8 @@
 mod chatgpt;
 mod document;
 mod epub_reader;
+mod fb2;
+mod formats;
 mod icons;
 mod library;
 mod notebook;
@@ -14,6 +16,7 @@ mod session;
 mod settings;
 mod shortcuts;
 mod study;
+mod text_book;
 mod translation;
 mod view;
 
@@ -161,8 +164,8 @@ impl Loaded {
         if position.index >= source.len() {
             position = Position::default();
         }
-        let content = if source.is_pdf() {
-            pdf::raster(&path, position.index, 1536).map(Content::Pdf)
+        let content = if let Source::Pdf { path, .. } = &source {
+            pdf::raster(path, position.index, 1536).map(Content::Pdf)
         } else {
             source.load(position.index)
         };
@@ -292,9 +295,7 @@ impl Book {
     }
 
     fn release(mut self, window: &mut Window, cx: &mut App) {
-        if let Source::Epub(epub) = self.source.as_ref()
-            && let Some(cover) = &epub.cover
-        {
+        if let Some(cover) = self.source.cover() {
             cx.drop_image(cover.image.clone(), Some(window));
         }
         self.sidebar.clear_images(window, cx);

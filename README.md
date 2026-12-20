@@ -1,6 +1,6 @@
 # Book Reader
 
-A small macOS reader for local EPUB and PDF files. The interface uses [GPUI](https://github.com/zed-industries/gpui). The EPUB reader follows [Starlex](https://github.com/r2d4/starlex)'s approach of displaying books as chapters with text and image blocks. Core Graphics preserves the original PDF layout. PDFKit provides text and chapter navigation. Apple Vision recognizes scanned text locally.
+A small macOS reader for local EPUB, FB2, FB2.ZIP, Markdown, TXT, PDF, and DjVu files. The interface uses [GPUI](https://github.com/zed-industries/gpui). The EPUB reader follows [Starlex](https://github.com/r2d4/starlex)'s approach of displaying books as chapters with text and image blocks. Core Graphics preserves the original PDF layout. PDFKit provides text and chapter navigation. Apple Vision recognizes scanned text locally.
 
 [What changed](changelog.md) · [Colors and fonts](#colors-and-fonts) · [Library and navigation](#library-and-navigation)
 
@@ -49,9 +49,9 @@ Press **⌘,** to open Settings. In **Colors**, choose Light, Sepia, or Dark and
 
 Each theme keeps its own colors. A dot marks an override. For example, changing **Panels** updates the toolbar, contents sidebar and code blocks. Override **Contents sidebar** to give it a different color. **Reset color** restores inheritance. **Reset theme** removes the overrides for the selected theme. The editor uses the built-in palette so you can recover from a low-contrast combination.
 
-In **Fonts**, choose **Books**, **Interface**, or **Code**. Type to filter installed font families. Click a family or press Return to use the first match. Escape clears the filter. Changes apply immediately across themes. **Reset font** restores Georgia for EPUB prose, the macOS system font for controls, or Menlo for code blocks. PDF pages keep their original fonts and colors. You can change the surrounding canvas, selection, highlights and link hover colors.
+In **Fonts**, choose **Books**, **Interface**, or **Code**. Type to filter installed font families. Click a family or press Return to use the first match. Escape clears the filter. Changes apply immediately across themes. **Reset font** restores Georgia for reflowable text, the macOS system font for controls, or Menlo for code blocks. PDF pages keep their original fonts and colors. You can change the surrounding canvas, selection, highlights and link hover colors.
 
-Use **−** and **+** to set each base size separately. Click the displayed value to restore its default. In **Books**, use **Line spacing** to change the distance between lines of EPUB prose. Code blocks keep their own line spacing. Book zoom scales both prose and code without changing these settings. Use zoom to resize PDF pages.
+Use **−** and **+** to set each base size separately. Click the displayed value to restore its default. In **Books**, use **Line spacing** to change the distance between lines of reflowable text. Code blocks keep their own line spacing. Book zoom scales both prose and code without changing these settings. Use zoom to resize PDF pages.
 
 | Setting | Default | Range |
 | --- | --- | --- |
@@ -90,17 +90,25 @@ The red close button and **⌘W** close the reader window. Click the Dock icon t
 
 Close individual tabs with **×** or **⌘⇧W**. When no tabs remain, choose **History** on the welcome screen to search the 50 most recently used files, newest first. The reader stores file paths and tab positions locally in `session.json` beside your settings. History starts when you first use this version.
 
-Each book opens in a tab. Drag a tab left or right by its title or icon. The other tabs move aside as you drag. To move the window, drag the title bar above the tabs. Opening a file that already has a tab brings that tab forward. PDFs open at fit-to-width zoom, and EPUB text reflows as you resize the window or sidebar.
+Each book opens in a tab. Drag a tab left or right by its title or icon. The other tabs move aside as you drag. To move the window, drag the title bar above the tabs. Opening a file that already has a tab brings that tab forward. PDF and DjVu pages fit the window width when opened. Text in EPUB, FB2, Markdown and TXT files reflows as you resize the window or sidebar.
 
-PDF pages scroll continuously. You can see the bottom of one page and the top of the next at the same time. In EPUBs, scroll down at the bottom of a section to continue at the top of the next one. Scroll up at the top to return to the bottom of the previous one. This works with the mouse wheel, trackpad, ↑ and ↓, j and k, and screen scrolling shortcuts.
+PDF and DjVu pages scroll continuously. You can see the bottom of one page and the top of the next at the same time. In reflowable books, scroll down at the bottom of a section to continue at the top of the next one. Scroll up at the top to return to the bottom of the previous one. This works with the mouse wheel, trackpad, ↑ and ↓, j and k, and screen scrolling shortcuts.
 
-Click **Contents** beside **Library** or press **⌘⇧1** to show or hide the sidebar. It lists EPUB sections or the PDF’s embedded chapters and subsections. Click a title to jump to its destination. Use the arrows to fold or expand chapters. **Previews** shows clickable page thumbnails. If a PDF has no usable bookmarks, Book Reader looks for headings in the background. **Detected** identifies estimated chapters. If it finds fewer than two distinct headings, the page list stays available. Drag the right edge to resize it. In narrow split or chat views, Contents opens over the book. Click the bottom progress bar to jump to an EPUB section or PDF page. Drag to preview the number and release to jump. Press Escape to cancel.
+Click **Contents** beside **Library** or press **⌘⇧1** to show or hide the sidebar. It lists sections in reflowable books or the PDF’s embedded chapters and subsections. Click a title to jump to its destination. Use the arrows to fold or expand chapters. **Previews** shows clickable page thumbnails. If a PDF has no usable bookmarks, Book Reader looks for headings in the background. **Detected** identifies estimated chapters. If it finds fewer than two distinct headings, the page list stays available. Drag the right edge to resize it. In narrow split or chat views, Contents opens over the book. Click the bottom progress bar to jump to a section or page. Drag to preview the number and release to jump. Press Escape to cancel.
 
 Drag across text to select it. Right-click, click with two fingers on the trackpad, or press ⌘⇧C to open the selection menu. The page stays still while the menu is open. Press Escape or click outside to dismiss it. Use ↑ and ↓ to choose an action and Return to run it. **Copy with Source** adds the title and section or page. **Copy Study Prompt** adds a request for an explanation, a practical example, and a question. This action only copies the prompt to your clipboard. You can drag between visible PDF pages in either direction. PDF selection requires permission to copy.
 
 EPUB tables have bordered cells, shaded headings, and support for merged cells. Scroll horizontally inside wide tables. Copying across cells separates their contents with tabs and rows with newlines.
 
-Reopening a file restores its section or page and scroll offset. EPUBs also restore the text zoom. Settings and reading positions are stored locally under `~/Library/Application Support/Book Reader`.
+Reopening a file restores its section or page and scroll offset. Reflowable books also restore the text zoom. Settings and reading positions are stored locally under `~/Library/Application Support/Book Reader`.
+
+### Supported formats
+
+Plain FictionBook 2 (`.fb2`) files support nested sections, poems, emphasis, and embedded bitmap images. Open a `.fb2.zip` archive directly if it contains one FB2 book up to 256 MiB uncompressed.
+
+Markdown (`.md`, `.markdown`) uses headings outside lists and quotes for navigation. It supports lists, tables, emphasis and fenced code. Image references show alternate text. Raw HTML appears as text. Plain text (`.txt`) treats each nonblank line as a paragraph. Save both formats as UTF-8.
+
+DjVu (`.djvu`, `.djv`) requires DjVuLibre. Install it with `brew install djvulibre`. Each open converts the whole book locally to a temporary PDF, so large books need time and free disk space. Pages are rasterized at up to 2400 pixels per side. Text search relies on local OCR. Notes and positions use the original file path.
 
 EPUB rendering supports reflowable prose, headings, lists, emphasis, and common bitmap illustrations. The contents sidebar opens at section boundaries. PDF pages keep their original layout. EPUB publisher CSS, fixed-layout EPUBs, and protected books are outside this version's scope.
 
@@ -113,13 +121,13 @@ Double-click PDF text to select a paragraph on that page. Book Reader estimates 
 
 **Trim PDF Margins** (⌘⇧M) removes clear margins while preserving page proportions. It applies to the current view and leaves the original PDF intact. **Focus Mode** (⌘⇧F) shows only the active reading pane. Press Escape to return. You can also find both commands in **View**.
 
-Click an EPUB illustration to inspect it. Use the zoom buttons or keyboard shortcuts. Scroll to pan, then press Escape or click **Done**.
+Click an EPUB or FB2 illustration to inspect it. Use the zoom buttons or keyboard shortcuts. Scroll to pan, then press Escape or click **Done**.
 
 Select an open tab and click **Split tab**. The tab moves to the right pane. Click either pane to direct the keyboard, Contents, and study controls to that book. Selecting another tab replaces the left pane. Click **Move back to tabs** to keep both books open in the tab strip. With one tab open, **Split view** opens a second copy so you can compare two chapters. Each view has its own zoom, scroll position and jump history. The copies share one notebook and one saved position per file.
 
 ### Ask ChatGPT
 
-Select text in an EPUB or PDF and press **⌘⇧G** or choose **Ask ChatGPT** from the selection menu. Open the sidebar without a selection to continue a conversation. Each book has one conversation. Both panes of the same book share it.
+Select text in a book and press **⌘⇧G** or choose **Ask ChatGPT** from the selection menu. Open the sidebar without a selection to continue a conversation. Each book has one conversation. Both panes of the same book share it.
 
 1. Choose **Continue with ChatGPT** in the sidebar or **Settings → General**. Authorize the reader in your browser when prompted. [Sign in with ChatGPT](https://developers.openai.com/siwc/quickstart) supports eligible Plus and Pro plans. No API key is required. Requests count toward your plan or available credits.
 2. Check the attached passage. Click **Remove** to leave it out. Type your question and click **Send** or press Return. Replies appear in the sidebar. Use **Copy** to copy a reply.
@@ -131,7 +139,7 @@ Sending a question shares that question, its attached text, and up to six recent
 
 After sign-in, choose **Settings → General → ChatGPT**. Set **Translate to** (Russian by default) and **Translation model**. Choose **Same as chat** to follow the sidebar, or choose any available model, including one hidden from the chat list.
 
-Select a passage in an EPUB or a PDF with selectable text. Right-click and choose **Translate**. This sends only the selected passage and translation instructions to OpenAI. A separate window shows the translation and explains technical terms, idioms and unusual words when relevant. **Copy translation** copies just the translated text. Press Escape or click **Done** to close the window. Translations stay out of the book’s chat history and Markdown files.
+Select a passage in a book with selectable text. Right-click and choose **Translate**. This sends only the selected passage and translation instructions to OpenAI. A separate window shows the translation and explains technical terms, idioms and unusual words when relevant. **Copy translation** copies just the translated text. Press Escape or click **Done** to close the window. Translations stay out of the book’s chat history and Markdown files.
 
 ### Notes and bookmarks
 

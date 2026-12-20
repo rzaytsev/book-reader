@@ -10,7 +10,7 @@ case "${1:-}" in
   --) shift ;;
 esac
 if [[ $# -gt 1 ]]; then
-  echo "Usage: $0 [--verify|--debug|--logs|--build-only] [book.epub|book.pdf]" >&2
+  echo "Usage: $0 [--verify|--debug|--logs|--build-only] [book.epub|book.fb2|book.fb2.zip|book.md|book.txt|book.djvu|book.pdf]" >&2
   exit 2
 fi
 

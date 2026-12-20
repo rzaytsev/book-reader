@@ -678,7 +678,7 @@ impl Reader {
                             .child(if self.opening {
                                 "Opening book…"
                             } else {
-                                "Drop an EPUB or PDF here to start reading."
+                                "Drop an EPUB, FB2, FB2.ZIP, PDF, DjVu, MD, or TXT file here."
                             }),
                     )
                     .child(
@@ -748,10 +748,7 @@ impl Reader {
 
     fn book_details(&self, book: &Book, width: f32, colors: Colors) -> impl IntoElement {
         let title = book.title.clone();
-        let cover = match book.source.as_ref() {
-            crate::Source::Epub(epub) => epub.cover.as_ref(),
-            _ => None,
-        };
+        let cover = book.source.cover();
         let details = div()
             .id("book-info")
             .flex_none()
@@ -815,7 +812,9 @@ impl Reader {
                         .text_size(colors.ui_px(12.))
                         .text_color(rgb(colors.muted))
                         .child(if book.subtitle.is_empty() {
-                            "EPUB".into()
+                            crate::formats::format(&book.path)
+                                .unwrap_or_default()
+                                .into()
                         } else {
                             book.subtitle.clone()
                         }),

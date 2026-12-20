@@ -112,9 +112,11 @@ impl Picture {
 
 pub enum Source {
     Epub(Box<Epub>),
+    Text(crate::text_book::TextBook),
     Pdf {
         path: PathBuf,
         pages: pdf::Layout,
+        _temporary: Option<tempfile::TempPath>,
         outline: std::sync::OnceLock<pdf::Outline>,
         ocr: Arc<pdf::Recognition>,
     },
@@ -127,8 +129,8 @@ impl Source {
             .map(|name| name.to_string_lossy())
             .unwrap_or_default();
 
-        match path.extension().and_then(|ext| ext.to_str()) {
-            Some(ext) if ext.eq_ignore_ascii_case("epub") => {
+        match crate::formats::format(path) {
+            Some("EPUB") => {
                 let (epub, title, author) = Epub::open(path)?;
                 let title = title.unwrap_or_else(|| file_name.into_owned().into());
                 Ok((
@@ -137,7 +139,34 @@ impl Source {
                     author.unwrap_or_default(),
                 ))
             }
-            Some(ext) if ext.eq_ignore_ascii_case("pdf") => {
+            Some(kind @ ("Markdown" | "TXT")) => {
+                let book = crate::text_book::TextBook::from_text(
+                    &std::fs::read(path)?,
+                    kind == "Markdown",
+                )?;
+                Ok((Self::Text(book), file_name.into_owned().into(), kind.into()))
+            }
+            Some(kind @ ("FB2" | "FB2.ZIP")) => {
+                let (bytes, name) = if kind == "FB2.ZIP" {
+                    (
+                        crate::formats::archived_fb2(path)?,
+                        &file_name[..file_name.len() - 4],
+                    )
+                } else {
+                    (std::fs::read(path)?, file_name.as_ref())
+                };
+                let (book, title, author) = crate::text_book::TextBook::from_fb2(&bytes)?;
+                Ok((
+                    Self::Text(book),
+                    title.unwrap_or_else(|| name.to_owned().into()),
+                    author,
+                ))
+            }
+            Some(kind @ ("PDF" | "DjVu")) => {
+                let temporary = (kind == "DjVu")
+                    .then(|| crate::formats::djvu(path))
+                    .transpose()?;
+                let path = temporary.as_deref().unwrap_or(path);
                 let pages = pdf::layout(path)?;
                 Ok((
                     Self::Pdf {
@@ -152,18 +181,28 @@ impl Source {
                         },
                         ocr: Arc::default(),
                         pages,
+                        _temporary: temporary,
                     },
                     file_name.into_owned().into(),
-                    "PDF".into(),
+                    kind.into(),
                 ))
             }
-            _ => bail!("Choose an EPUB or PDF file."),
+            _ => bail!("Choose an EPUB, FB2, FB2.ZIP, PDF, DjVu, MD, or TXT file."),
+        }
+    }
+
+    pub fn cover(&self) -> Option<&Picture> {
+        match self {
+            Self::Epub(book) => book.cover.as_ref(),
+            Self::Text(book) => book.cover.as_ref(),
+            Self::Pdf { .. } => None,
         }
     }
 
     pub fn len(&self) -> usize {
         match self {
             Self::Epub(book) => book.len(),
+            Self::Text(book) => book.sections.len(),
             Self::Pdf { pages, .. } => pages.len(),
         }
     }
@@ -182,12 +221,14 @@ impl Source {
     pub fn label(&self, index: usize) -> SharedString {
         match self {
             Self::Epub(book) => book.label(index),
+            Self::Text(book) => book.sections[index].0.clone(),
             Self::Pdf { .. } => format!("Page {}", index + 1).into(),
         }
     }
 
     pub fn load(&self, index: usize) -> Result<Content> {
         match self {
+            Self::Text(book) => book.blocks(index, false).map(Content::Epub),
             Self::Epub(book) => book.load(index).map(Content::Epub),
             Self::Pdf { path, ocr, .. } => pdf::render(path, index, ocr).map(Content::Pdf),
         }

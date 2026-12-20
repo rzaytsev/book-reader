@@ -129,7 +129,7 @@ palette! { self;
         progress "Reading progress" = accent;
     }
     "Reading" {
-        epub "EPUB background" = paper;
+        epub "Reflowable book background" = paper;
         body "Book text" = ink;
         heading "Headings" = body;
         quote "Quotations" = muted;

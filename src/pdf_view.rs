@@ -214,13 +214,15 @@ impl Reader {
 
     fn detect_chapters(&mut self, tab: usize, cx: &mut Context<Self>) {
         let book = &mut self.tabs[tab];
-        if let Source::Pdf { outline, ocr, .. } = book.source.as_ref()
+        if let Source::Pdf {
+            path, outline, ocr, ..
+        } = book.source.as_ref()
             && outline.get().is_none()
             && !book.sidebar.detecting
         {
             book.sidebar.detecting = true;
             let source = Arc::downgrade(&book.source);
-            let path = book.path.clone();
+            let path = path.clone();
             let ocr = ocr.clone();
             let weak = source.clone();
             let load = cx.background_spawn(async move {
@@ -416,11 +418,11 @@ impl Reader {
     ) {
         let book = &self.tabs[tab];
         let source = book.source.clone();
-        let path = book.path.clone();
-        let Source::Pdf { ocr, .. } = source.as_ref() else {
+        let Source::Pdf { path, ocr, .. } = source.as_ref() else {
             return;
         };
         let ocr = ocr.clone();
+        let path = path.clone();
         let executor = cx.background_executor().clone();
         let load = cx.background_spawn(async move {
             if size == 0 {
